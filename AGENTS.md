@@ -35,6 +35,7 @@ Vor dem ersten Schritt lesen: diese Datei, [docs/KONZEPT.md](docs/KONZEPT.md) (w
 - Fehlt etwas (Datum, Kurs, km-Stand), wird das gezeigt und nicht geschätzt. Lieber „–“ als eine falsche Zahl.
 - Alles läuft lokal. Ins Internet gehen nur Update-Prüfung (GitHub), Kurse (Yahoo Finance, frankfurter.dev) und Spritpreise (spritpreisverlauf.at), dazu auf Wunsch einmalig der Download der KI (GitHub, Ollama). Nie persönliche Daten, auch keine Fotos. Jede neue Verbindung vorher absprechen.
 - Kein Bezug zu Quittly (Jakobs Buchhaltung). Nur Aussehen und Sicherung sind ihr nachempfunden, es gibt keinen Datenaustausch.
+  Einzige Ausnahme: Auf Wunsch benutzt Monetly Programm und Modell der KI von Quittly mit (`app/ki.py`), nur lesend. In Quittlys Ordner nie etwas ändern oder löschen.
 
 ## 5. Bedienung und Aussehen
 - Sprache: Deutsch (Österreich, „Jänner“), per Du, kurze Sätze, keine Fachwörter. Keine Emojis, stattdessen Symbole aus `app/icons.py`.

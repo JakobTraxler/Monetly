@@ -36,6 +36,7 @@ Bereich darin, weil Sprit, Versicherung und Reparaturen ohnehin zu den Ausgaben 
 | Datum | Entscheidung | Warum |
 |---|---|---|
 | 30.12.2026 | Eigenes Programm am PC, kein Handy-Programm | Handyfotos kommen später über einen Ordner in der Cloud |
+| 30.12.2026 | KI ist immer freiwillig: kein Download ohne Klick, läuft im Hintergrund; die KI von Quittly darf mitbenutzt werden | war verwirrend; spart 4 bis 8 GB |
 | 30.12.2026 | Aussehen, Bedienung und Sicherung wie in Quittly, sonst keine Verbindung | gewohnt, aber zwei getrennte Welten |
 | 30.12.2026 | Konten sind freiwillig | wer nur Einnahmen und Ausgaben sehen will, braucht sie nicht |
 | 30.12.2026 | Geteilte Kosten über „Mein Anteil“ | Auswertung mit eigenem Anteil, Kontostand mit vollem Betrag |

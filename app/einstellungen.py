@@ -2,7 +2,7 @@
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QUrl, Signal
+from PySide6.QtCore import QObject, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QListWidget, QListWidgetItem,
                                QMessageBox, QProgressBar, QTabWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget)
@@ -96,37 +96,51 @@ class Einstellungen(Seite):
         v.addWidget(f)
         f, k = karte("KI für schwierige Fotos und Kontoauszüge (freiwillig)", "blitz")
         k.addWidget(label("Zerknitterte Belege und Tachos liest eine KI besser. Sie läuft nur auf diesem Computer, deine Fotos und Umsätze bleiben hier. Gefragt wird sie nur, wenn die normale "
-                          "Texterkennung nicht sicher ist. Beim Kontoauszug schlägt sie Kategorien für Unbekanntes und lesbare Namen vor. Einmalig werden mehrere Gigabyte geladen (Programm von GitHub, Modell von Ollama).", umbruch=True))
+                          "Texterkennung nicht sicher ist. Beim Kontoauszug schlägt sie Kategorien für Unbekanntes und lesbare Namen vor. Monetly funktioniert auch ohne sie.", umbruch=True))
         self.l_ki = label("", "infoText", True)
         k.addWidget(self.l_ki)
         h = QHBoxLayout()
-        self.b_ki = knopf("KI einrichten …", self._ki, "import", "primary")
+        self.b_ki = knopf("KI einrichten …", self._ki)
         self.q_ki = QCheckBox("KI verwenden")
         self.q_ki.toggled.connect(lambda an: ki.eingerichtet() and ki.merken(an=an))
         self.b_ki_weg = knopf("KI löschen …", self._ki_weg, "papierkorb")
-        for w in (self.b_ki, self.q_ki, self.b_ki_weg):
+        self.b_quittly = knopf("KI von Quittly verwenden", self._ki_quittly, "haken")
+        for w in (self.b_ki, self.b_quittly, self.q_ki, self.b_ki_weg):
             h.addWidget(w)
         h.addStretch()
         k.addLayout(h)
         v.addWidget(f)
         v.addStretch()
+        self.main.ki_lauf.geaendert.connect(self._ki_stand)
         self._ki_stand()
 
     def _ki_stand(self):
-        da = ki.eingerichtet()
-        name = next((m[1] for m in ki.MODELLE if m[0] == ki.stand().get("modell")), "")
-        self.l_ki.setText(f"Eingerichtet, Modell „{name}“." if da else "Noch nicht eingerichtet.")
-        self.b_ki.setText(" Anderes Modell …" if da else " KI einrichten …")
-        self.q_ki.setVisible(da)
+        da, fremd, laeuft = ki.eingerichtet(), ki.von_quittly(), self.main.ki_lauf.laeuft
+        name = next((m[1] for m in ki.MODELLE if m[0] == ki.modell()), ki.modell() or "")
+        self.l_ki.setText("Die KI wird im Hintergrund geladen. Du kannst normal weiterarbeiten." if laeuft else
+                          f"Monetly verwendet die KI von Quittly, Modell „{name}“." if da and fremd else f"Eingerichtet, Modell „{name}“." if da else
+                          "Die KI von Quittly ist nicht mehr da. Monetly arbeitet ohne KI weiter." if fremd else
+                          "Nicht eingerichtet, es wird nichts geladen." + (" Die KI von Quittly ist schon auf diesem Computer, Monetly kann sie ohne Download mitbenutzen." if ki.quittly_modell() else ""))
+        self.b_ki.setText("Download anzeigen …" if laeuft else "Eigene KI einrichten …" if fremd else "Anderes Modell …" if da else "KI einrichten …")
+        self.b_quittly.setVisible(not fremd and not laeuft and bool(ki.quittly_modell()))
+        self.q_ki.setVisible(da and not laeuft)
         self.q_ki.setChecked(ki.aktiv())
-        self.b_ki_weg.setVisible(da or ki.ordner().exists())
+        self.b_ki_weg.setText(" Nicht mehr verwenden" if fremd else " KI löschen …")
+        self.b_ki_weg.setVisible(not laeuft and ki.ordner().exists())
 
     def _ki(self):
-        KiDialog(self).exec()
+        KiDialog(self.main).exec()
+        self._ki_stand()
+
+    def _ki_quittly(self):
+        quittly_verwenden(self)
         self._ki_stand()
 
     def _ki_weg(self):
-        if fragen(self, "KI löschen", "Programm und Modell von diesem Computer löschen? Deine Daten in Monetly bleiben unverändert."):
+        if ki.von_quittly():                    # nur die Verbindung lösen, in Quittly bleibt alles
+            ki.entfernen()
+            self._ki_stand()
+        elif fragen(self, "KI löschen", "Programm und Modell von diesem Computer löschen? Deine Daten in Monetly bleiben unverändert."):
             QApplication.setOverrideCursor(Qt.WaitCursor)
             ok = ki.entfernen()
             QApplication.restoreOverrideCursor()
@@ -342,88 +356,182 @@ class Einstellungen(Seite):
             self.l_back.addItem(it)
 
 
-class KiDialog(D.Dlg):
-    """Modell wählen, laden, Fortschritt zeigen. Abbrechen geht jederzeit, später wird dort weitergeladen."""
-    _melden = Signal(str, object)
-    _ende = Signal(str)
+def quittly_verwenden(parent):
+    """Auf die KI von Quittly umstellen. → True, wenn es geklappt hat"""
+    if ki.eingerichtet() and not ki.von_quittly() and not fragen(parent, "KI von Quittly verwenden", "Die eigene KI von Monetly wird dabei gelöscht, das spart Platz. Weiter?", "Verwenden"):
+        return False
+    try:
+        ki.quittly_nutzen()
+        return True
+    except (ki.KiFehler, OSError) as e:
+        QMessageBox.warning(parent, "KI von Quittly verwenden", str(e))
+        return False
 
-    def __init__(self, parent):
-        super().__init__(parent, "KI einrichten", "blitz", breite=600)
-        h = ki.hardware()
-        self.stopp, self.laeuft = False, False
-        gr = f"{h['grafik']} mit {h['vram']:.0f} GB" if h["grafik"] else "keine passende Grafikkarte gefunden"
-        self.aussen.addWidget(label(f"Dein Computer: {h['ram']:.0f} GB Arbeitsspeicher, {gr}, {h['platte']:.0f} GB frei.", umbruch=True))
-        self.modell = QComboBox()
-        for k, n, g, t, _v in ki.MODELLE:
-            self.modell.addItem(f"{n} ({g} GB): {t}".replace(".", ","), k)
-        self.modell.setCurrentIndex(self.modell.findData(ki.empfehlung(h)))
-        self.form.addRow("Modell", self.modell)
-        self.aussen.addWidget(label("Vorausgewählt ist, was zu deinem Computer passt. Dazu kommt einmalig das Programm (rund 2 GB)." + ("" if h["grafik"] else
-                                    " Ohne Grafikkarte dauert ein Foto etwa ein bis drei Minuten."), "hint", True))
+
+class KiLauf(QObject):
+    """Der Download der KI. Gehört zum Hauptfenster und läuft weiter, wenn das Einrichten-Fenster zu ist; Anzeige unten in der Statusleiste."""
+    fortschritt = Signal(str, object)
+    fertig = Signal(str)                        # Fehlertext oder leer
+    geaendert = Signal()
+
+    def __init__(self, main):
+        super().__init__(main)
+        self.main, self.laeuft, self.stopp, self.text, self.anteil = main, False, False, "", None
+        self.leiste = QWidget()
+        h = QHBoxLayout(self.leiste)
+        h.setContentsMargins(0, 0, 8, 0)
+        self.l_text = label("", "hint")
         self.balken = QProgressBar()
         self.balken.setTextVisible(False)
-        self.balken.hide()
-        self.text = label(h["grund"], "warnBox" if h["grund"] else "hint", True)
-        self.aussen.addWidget(self.balken)
-        self.aussen.addWidget(self.text)
-        r = QHBoxLayout()
-        r.addStretch()
-        self.los = knopf("Laden und einrichten", self._start, "import", "primary")
-        self.los.setEnabled(not h["grund"] and h["platte"] > 8)
-        if h["platte"] <= 8 and not h["grund"]:
-            self.text.setText("Es sind zu wenig Gigabyte frei (mindestens 8).")
-        self.zu = knopf("Schließen", self.reject)
-        r.addWidget(self.los)
-        r.addWidget(self.zu)
-        self.aussen.addLayout(r)
-        self._melden.connect(self._fortschritt)
-        self._ende.connect(self._fertig)
+        self.balken.setFixedWidth(140)
+        self.b_auf = knopf("Anzeigen", lambda: KiDialog(main).exec())
+        self.b_zu = knopf("Abbrechen", self._knopf)
+        for w in (self.l_text, self.balken, self.b_auf, self.b_zu):
+            h.addWidget(w)
+        main.statusBar().addPermanentWidget(self.leiste)
+        self.leiste.hide()
+        self.fortschritt.connect(self._fortschritt)
+        self.fertig.connect(self._fertig)
 
-    def _start(self):
-        m = self.modell.currentData()
+    def start(self, modell):
+        if self.laeuft:
+            return
         self.stopp, self.laeuft = False, True
-        self.los.setEnabled(False)
-        self.modell.setEnabled(False)
-        self.zu.setText("Abbrechen")
+        self.b_zu.setText("Abbrechen")
+        self.b_zu.setEnabled(True)
         self.balken.show()
+        self.leiste.show()
+        self._fortschritt("Download startet …", None)
+        self.geaendert.emit()
 
         def lauf():
             try:
-                ki.einrichten(m, lambda t, a: self._sicher(self._melden, t, a), lambda: self.stopp)
-                self._sicher(self._ende, "")
+                ki.einrichten(modell, lambda t, a: self._sicher(self.fortschritt, t, a), lambda: self.stopp)
+                fehler = ""
             except ki.Abbruch:
-                self._sicher(self._ende, "Abgebrochen. Beim nächsten Mal geht es dort weiter.")
+                fehler = "Abgebrochen. Beim nächsten Mal geht es dort weiter."
             except Exception as e:  # noqa: BLE001
-                self._sicher(self._ende, str(e))
+                fehler = str(e) or "Das hat nicht geklappt."
+            self._sicher(self.fertig, fehler)
         threading.Thread(target=lauf, daemon=True).start()
+
+    def abbrechen(self):
+        if self.laeuft:
+            self.stopp = True
+            self.b_zu.setEnabled(False)
+            self.fortschritt.emit("Wird abgebrochen …", None)
+
+    def _knopf(self):
+        if self.laeuft:
+            self.abbrechen()
+        else:
+            self.leiste.hide()
 
     @staticmethod
     def _sicher(signal, *a):
         try:
             signal.emit(*a)
-        except RuntimeError:                    # Fenster schon zu
+        except RuntimeError:                    # Monetly schon beendet
             pass
 
     def _fortschritt(self, t, a):
-        self.text.setText(t)
+        if self.stopp:
+            t, a = "Wird abgebrochen …", None
+        self.text, self.anteil = t, a
+        self.l_text.setText("KI: " + t)
         self.balken.setRange(0, 0 if a is None else 1000)
         if a is not None:
             self.balken.setValue(round(a * 1000))
 
     def _fertig(self, fehler):
         self.laeuft = False
+        self.text = fehler or "Fertig. Die KI hilft ab jetzt bei schwierigen Fotos und beim Kontoauszug."
+        self.l_text.setText("KI: " + self.text)
         self.balken.hide()
-        self.zu.setText("Schließen")
-        self.modell.setEnabled(True)
-        self.los.setEnabled(bool(fehler))
-        self.text.setText(fehler or "Fertig. Die KI hilft ab jetzt bei schwierigen Fotos und beim Kontoauszug.")
+        self.b_zu.setText("Schließen")
+        self.b_zu.setEnabled(True)
+        self.geaendert.emit()
 
-    def reject(self):
-        if self.laeuft:
-            self.stopp = True
-            self.text.setText("Wird abgebrochen …")
-            return
-        super().reject()
+
+class KiDialog(D.Dlg):
+    """Vor dem Laden klar zeigen, was kommt. Der Download selbst läuft in KiLauf, das Fenster darf dabei zugehen."""
+
+    def __init__(self, main):
+        super().__init__(main, "KI einrichten (freiwillig)", "blitz", breite=620)
+        h, self.lauf = ki.hardware(), main.ki_lauf
+        self.geht = not h["grund"] and h["platte"] > 8
+        self.aussen.addWidget(label("Monetly funktioniert auch ohne KI. Sie hilft nur bei schwer lesbaren Fotos und beim Sortieren vom Kontoauszug. Geladen wird erst, wenn du unten auf "
+                                    "„Laden“ klickst, und du kannst sie jederzeit wieder löschen.", umbruch=True))
+        self.quittly = knopf("KI von Quittly verwenden (kein Download)", self._quittly, "haken", "primary")
+        self.quittly.setVisible(bool(ki.quittly_modell()) and not ki.von_quittly() and not self.lauf.laeuft)
+        self.aussen.addWidget(self.quittly)
+        gr = f"{h['grafik']} mit {h['vram']:.0f} GB" if h["grafik"] else "keine passende Grafikkarte gefunden"
+        self.aussen.addWidget(label(f"Dein Computer: {h['ram']:.0f} GB Arbeitsspeicher, {gr}, {h['platte']:.0f} GB frei.", "hint", True))
+        self.modell = QComboBox()
+        for k, n, _g, t, _v in ki.MODELLE:
+            self.modell.addItem(f"{n}: {t}", k)
+        self.modell.setCurrentIndex(self.modell.findData(ki.empfehlung(h)))
+        self.modell.currentIndexChanged.connect(self._groesse)
+        self.form.addRow("Modell", self.modell)
+        self.gross = label("", umbruch=True)
+        self.aussen.addWidget(self.gross)
+        if not h["grafik"]:
+            self.aussen.addWidget(label("Ohne Grafikkarte dauert ein Foto etwa ein bis drei Minuten.", "hint", True))
+        self.balken = QProgressBar()
+        self.balken.setTextVisible(False)
+        self.text = label(h["grund"] or ("" if self.geht else "Es sind zu wenig Gigabyte frei (mindestens 8)."), "hint" if self.geht else "warnBox", True)
+        self.text.setVisible(bool(self.text.text()))
+        self.aussen.addWidget(self.balken)
+        self.aussen.addWidget(self.text)
+        r = QHBoxLayout()
+        r.addStretch()
+        self.los = knopf("Laden", self._start, "export", "" if self.quittly.isVisibleTo(self) else "primary")
+        self.ab = knopf("Abbrechen", self.lauf.abbrechen)
+        self.zu = knopf("Nicht einrichten", self.reject)
+        for w in (self.los, self.ab, self.zu):
+            r.addWidget(w)
+        self.aussen.addLayout(r)
+        self.lauf.fortschritt.connect(self._fortschritt)
+        self.lauf.fertig.connect(self._fertig)
+        self._groesse()
+        self._sicht()
+        if self.lauf.laeuft:
+            self._fortschritt(self.lauf.text, self.lauf.anteil)
+
+    def _groesse(self, *_):
+        gb = next(m[2] for m in ki.MODELLE if m[0] == self.modell.currentData()) + (0 if ki.programm() and not ki.von_quittly() else 1.8)
+        self.gross.setText(f"<b>Einmaliger Download: rund {gb:.1f} GB</b>".replace(".", ",") + ". Das kann je nach Internet einige Minuten bis über eine Stunde dauern. Du kannst dabei weiterarbeiten.")
+
+    def _sicht(self):
+        an = self.lauf.laeuft
+        self.los.setVisible(not an)
+        self.los.setEnabled(self.geht)
+        self.ab.setVisible(an)
+        self.ab.setEnabled(not self.lauf.stopp)
+        self.balken.setVisible(an)
+        self.modell.setEnabled(not an)
+        self.zu.setText("Im Hintergrund weiter" if an else "Schließen" if ki.eingerichtet() else "Nicht einrichten")
+
+    def _quittly(self):
+        if quittly_verwenden(self):
+            self.accept()
+
+    def _start(self):
+        self.quittly.hide()
+        self.lauf.start(self.modell.currentData())
+        self._sicht()
+
+    def _fortschritt(self, t, a):
+        self.text.show()
+        self.text.setText("Wird abgebrochen …" if self.lauf.stopp else t)
+        self.ab.setEnabled(not self.lauf.stopp)
+        self.balken.setRange(0, 0 if a is None else 1000)
+        if a is not None:
+            self.balken.setValue(round(a * 1000))
+
+    def _fertig(self, _fehler):
+        self._sicht()
+        self.text.setText(self.lauf.text)
 
 
 class AufteilenDialog(D.Dlg):

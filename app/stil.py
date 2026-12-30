@@ -195,6 +195,8 @@ QCalendarWidget QAbstractItemView { selection-background-color: #E74011; selecti
 QMenu::item:disabled { color: #9ca3af; }
 QToolTip { background: #111827; color: white; border: none; padding: 5px 8px; border-radius: 5px; }
 QStatusBar { color: #6b7280; background: #f6f7f9; }
+QProgressBar { background: #e5e7eb; border: none; border-radius: 4px; min-height: 8px; max-height: 8px; }
+QProgressBar::chunk { background: #E74011; border-radius: 4px; }
 QScrollBar:vertical { background: transparent; width: 12px; margin: 2px 2px 2px 2px; border: none; }
 QScrollBar::handle:vertical { background: #d3d7dd; border-radius: 4px; min-height: 32px; margin: 0 0; }
 QScrollBar::handle:vertical:hover, QScrollBar::handle:vertical:pressed { background: #aab0b9; }

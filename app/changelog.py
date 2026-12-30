@@ -1,5 +1,11 @@
 """Versionsverlauf: neueste oben. (Version, Datum, Titel, [Punkte]) – wird im Programm und im GitHub-Release gezeigt."""
 VERSIONEN = [
+    ("0.2.2", "30.12.2026", "KI ganz freiwillig", [
+        "Die KI ist klar als Zusatz gekennzeichnet. Vor dem Laden siehst du, wie groß der Download ist, und ohne KI bleibt der Kontoauszug aufgeräumt",
+        "Der Download läuft im Hintergrund mit Anzeige unten im Fenster. Du kannst weiterarbeiten oder jederzeit abbrechen",
+        "Ist die KI von Quittly schon auf dem Computer, kann Monetly sie ohne Download mitbenutzen. Deine Daten bleiben getrennt",
+        "Entfernen geht unter Einstellungen → Belege lesen mit einem Knopf. Die KI von Quittly bleibt dabei immer erhalten",
+    ]),
     ("0.2.1", "30.12.2026", "Kontoauszug mit KI sortieren", [
         "Kontoauszug: Die freiwillige KI schlägt Kategorien für unbekannte Geschäfte vor und macht aus Banktexten lesbare Namen. Alles bleibt auf deinem Computer und ist vor dem Übernehmen änderbar",
         "Kontoauszüge als CSV kannst du auch in den Handy-Ordner legen. Die Übersicht zeigt dir, wenn einer zum Übernehmen da ist",

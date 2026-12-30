@@ -88,6 +88,18 @@ def ki_lauf(ausgabe):
             treffer = sum(g.get(t, (0, 0))[1] == k for t, k in fall if k)
             zeilen.append(f"Kategorien richtig: {treffer} von 7, lesbare Namen: {sum(bool(x[0]) for x in g.values())} von 8")
             gut.append(treffer >= 5)
+            # Dieselbe KI noch einmal, diesmal als wäre sie von Quittly: mitbenutzen, aber nie anfassen
+            ki.dienst.stop()
+            q = Path(tmp) / "ki"
+            os.environ.update(QUITTLY_KI_ORDNER=str(q), MONETLY_KI_ORDNER=str(Path(tmp) / "eigene"))
+            vorher = sorted((str(p.relative_to(q)), p.stat().st_size) for p in q.rglob("*") if p.is_file())
+            ki.quittly_nutzen()
+            roh = ki.beleg_lesen(T.als_bild(Path(tmp) / "beleg.png", tmp))
+            weg = ki.entfernen()
+            gleich = vorher == sorted((str(p.relative_to(q)), p.stat().st_size) for p in q.rglob("*") if p.is_file())
+            zeilen.append(f"KI von Quittly mitbenutzt: Betrag {roh.get('betrag')}, Verbindung gelöst: {weg}, Quittly unverändert: {gleich}")
+            gut += [bool(belege.ki_pruefen(roh, [], [], [])), weg, gleich]
+            os.environ["MONETLY_KI_ORDNER"] = str(q)
             zeilen.append(f"Entfernt: {ki.entfernen()}")
             ok = all(gut)
     except Exception:  # noqa: BLE001

@@ -603,7 +603,7 @@ class BankDialog(Dlg):
         h.addWidget(self.ab)
         h.addStretch()
         self.l_ki = label("", "hint")
-        self.b_ki = knopf("Mit KI sortieren", self._ki_knopf, "blitz", tip="Ordnet ein, was Monetly nicht kennt. Läuft nur auf diesem Computer")
+        self.b_ki = knopf("Mit KI sortieren", self._ki_start, "blitz", tip="Ordnet ein, was Monetly nicht kennt. Läuft nur auf diesem Computer")
         self.b_ki.setAutoDefault(False)
         self.lauf, self.wissen = 0, {}          # Nummer des Durchgangs; was die KI schon beantwortet hat
         h.addWidget(self.l_ki)
@@ -732,18 +732,11 @@ class BankDialog(Dlg):
 
     def _ki_sicht(self, text_=""):
         self.l_ki.setText(text_)
-        self.b_ki.setVisible(bool(self.zeilen) and not text_ and bool(self._ki_offen()))
-
-    def _ki_knopf(self):
         from . import ki
-        if not ki.aktiv():
-            if ki.eingerichtet():
-                ki.merken(an=True)
-            else:
-                from .einstellungen import KiDialog
-                KiDialog(self).exec()
-        if ki.aktiv():
-            self._ki_start()
+        offen = bool(self.zeilen) and not text_ and bool(self._ki_offen())
+        self.b_ki.setVisible(offen and ki.aktiv())
+        if offen and not ki.eingerichtet():
+            self.l_ki.setText("Die KI von Quittly ist nicht mehr da" if ki.von_quittly() else "Freiwillig: Eine KI kann Unbekanntes einordnen (Einstellungen → Belege lesen)")
 
     def _ki_start(self):
         """Häppchenweise im Hintergrund fragen, damit die ersten Vorschläge schnell da sind."""
