@@ -346,6 +346,7 @@ def test_ki_antwort_wird_geprueft():
     k = ["Lebensmittel", "Essen gehen"]
     roh = [dict(nr=1, name="MUSTERLADEN", kategorie="Lebensmittel"), dict(nr=2, name="Hotel Erfunden", kategorie="Erfunden"), dict(nr=9, name="x", kategorie=k[0]), "kaputt", dict(nr="1")]
     assert B.ki_pruefen(roh, t, k) == {t[0]: ("Musterladen", "Lebensmittel")}
+    assert B.ki_pruefen([dict(nr=1, name="POS", kategorie="Lebensmittel")], t, k) == {t[0]: (None, "Lebensmittel")}
     u = dict(was="ausgabe", kategorie=None, text="Muster", zweck="Rechnung AT12 3456 7890 1234 5678 Nr 99887766")
     assert "3456" not in B.ki_text(u) and "99887766" not in B.ki_text(u)
     assert B.fuer_ki([u, dict(u), dict(u, kategorie=("Sprit", "ausgabe")), dict(u, was="kauf")]) == {"ausgabe": [B.ki_text(u)]}

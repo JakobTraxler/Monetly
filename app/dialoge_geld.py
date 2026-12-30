@@ -794,7 +794,7 @@ class BankDialog(Dlg):
                 ziel.setCurrentIndex(max(0, ziel.findData(self.namen.get((kat, u["was"])))))
                 teile.append("Kategorie")
             if teile:
-                hi = " und ".join(teile) + " von der KI vorgeschlagen" + (". Ohne km und Liter, fürs Tankbuch besser über „Tanken“" if kat == "Sprit" and "Kategorie" in teile else "")
+                hi = "Von der KI: " + " und ".join(teile) + (". Ohne km und Liter, fürs Tankbuch besser über „Tanken“" if kat == "Sprit" and "Kategorie" in teile else "")
                 self.t.item(i, 5).setText(hi)
                 self.t.item(i, 5).setToolTip(hi)
 

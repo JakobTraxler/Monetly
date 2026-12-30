@@ -179,11 +179,11 @@ def main(ziel):
     um = [dict(datum=t, betrag=b, text=x, id=str(i), **e) for i, (t, b, x, e) in enumerate((("2026-12-20", -21000 - 12 * 731 % 6000, "Beispielmarkt 4040", {}), ("2026-12-21", -1890, "Bäckerei Muster", {}),
           ("2026-12-22", -6400, "Turmöl Haslach", {}), ("2026-12-28", -9900, "Automobilclub", {}), ("2026-12-29", 1200, "Ben Beispiel", {}), ("2026-12-29", 20000, "Eigenübertrag", dict(eigen=True)),
           ("2026-12-29", 725, "Beispiel Welt ETF", dict(wert_art="dividende", isin="IE00B4L5Y983")), ("2026-12-30", -4550, "Pizzeria Muster", {}),
-          ("2026-12-30", -8990, "K1 4711 SCHUHHAUS MUSTERMANN 4020", {})))]
+          ("2026-12-30", -8990, "K1 4711 MODE MUSTERMANN 4020", {})))]
     from app import ki
     echt = ki.aktiv, ki.umsaetze_sortieren      # nachgestellte Antwort, damit die Vorschau keine KI braucht
     ki.aktiv = lambda: True
-    ki.umsaetze_sortieren = lambda texte, kats, art: [dict(nr=i, name="SCHUHHAUS MUSTERMANN", kategorie="Kleidung") for i, t in enumerate(texte, 1) if "SCHUHHAUS" in t]
+    ki.umsaetze_sortieren = lambda texte, kats, art: [dict(nr=i, name="MODE MUSTERMANN", kategorie="Kleidung") for i, t in enumerate(texte, 1) if "MODE" in t]
     d = DG.BankDialog(w, dict(bank="Kontoauszug", umsaetze=um, saldo=("2026-12-30", 1312841), ausgelassen=[]))
     d.konto.setCurrentIndex(1)
     d._fuellen()

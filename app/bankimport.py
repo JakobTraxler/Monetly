@@ -27,13 +27,13 @@ SPALTEN = {"datum": ("buchungsdatum", "buchungstag", "booking date", "datum", "d
            "soll": ("soll", "belastung", "ausgang"), "haben": ("haben", "gutschrift", "eingang")}
 MCC = {"5411": "Lebensmittel", "5499": "Lebensmittel", "5812": "Essen gehen", "5814": "Essen gehen", "5813": "Essen gehen", "5541": "Sprit", "5542": "Sprit", "5912": "Gesundheit",
        "5651": "Kleidung", "5691": "Kleidung", "5661": "Kleidung", "7011": "Reisen", "4511": "Reisen", "4112": "Reisen", "5200": "Werkstatt & Hobby", "5251": "Werkstatt & Hobby"}
-WORTE = [("Lebensmittel", r"\bbilla|\bspar\b|eurospar|interspar|\bhofer\b|\blidl\b|\bpenny\b|unimarkt|nah.?&.?frisch|\bbipa\b|\bdm\b"),
+WORTE = [("Lebensmittel", r"\bbilla|\bspar\b|eurospar|interspar|\bhofer\b|\blidl\b|\bpenny\b|unimarkt|nah.?&.?frisch|\bbipa\b|\bdm\b|bäcker|baecker|metzger|fleischhauer"),
          ("Sprit", r"\bomv\b|turmöl|turmoel|\beni\b|\bshell\b|\bavanti\b|\bavia\b|tankstelle|\bjet tank|benzina|circle k"),
          ("Essen gehen", r"mcdonald|burger king|\bkfc\b|pizz|restaurant|gasthaus|gasthof|cafe|café|lieferando|foodora"),
          ("Versicherung", r"versicherung|uniqa|generali|allianz|wüstenrot|wiener städt"), ("Handy & Internet", r"\ba1\b|magenta|\bdrei\b|\bhot\b|spusu|liwest"),
          ("Abos & Mitgliedschaften", r"spotify|netflix|disney|paramount|amazon prime|öamtc|oeamtc|alpenverein|icloud|apple\.com/bill"), ("Vignette & Maut", r"asfinag|vignette|maut"),
-         ("Werkstatt & Hobby", r"hornbach|\bobi\b|bauhaus|lagerhaus|hagebau|3djake|bambu"), ("Reisen", r"\böbb\b|oebb|westbahn|booking\.com|airbnb|ryanair|austrian"),
-         ("Gesundheit", r"apotheke|\bdr\.|ordination"), ("Kleidung", r"zalando|\bh&m\b|c&a|about you|intersport|hervis")]
+         ("Werkstatt & Hobby", r"hornbach|\bobi\b|bauhaus|lagerhaus|hagebau|3djake|bambu"), ("Reisen", r"\böbb\b|oebb|westbahn|booking\.com|\bhotel\b|airbnb|ryanair|austrian"),
+         ("Gesundheit", r"apotheke|\bdr\.|ordination"), ("Kleidung", r"zalando|\bh&m\b|c&a|about you|intersport|hervis|schuhhaus|deichmann")]
 TR_ART = {"BUY": "kauf", "SELL": "verkauf", "DIVIDEND": "dividende", "DISTRIBUTION": "dividende", "INTEREST_PAYMENT": "zinsen"}
 TR_EIGEN = {"CUSTOMER_INBOUND", "CUSTOMER_INPAYMENT", "TRANSFER_IN", "TRANSFER_OUT", "CUSTOMER_OUTBOUND"}
 
@@ -410,7 +410,7 @@ def ki_pruefen(antwort, texte, kategorien):
         if not isinstance(z, dict) or not isinstance(z.get("nr"), int) or not 1 <= z["nr"] <= len(texte):
             continue
         t = texte[z["nr"] - 1]
-        name = _sauber(z.get("name"))[:60]
+        name = _kurz(_sauber(z.get("name")))      # ohne Bankkürzel wie „POS“
         worte = re.findall(r"\w+", _norm(name))
         if len(name) < 2 or not worte or not re.search(r"[^\W\d]", name) or any(w not in _norm(t) for w in worte):
             name = None
