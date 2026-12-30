@@ -28,3 +28,8 @@ Bereich darin, weil Sprit, Versicherung und Reparaturen ohnehin zu den Ausgaben 
 | 30.12.2026 | Kosten pro km ohne Kauf und ohne Ausgaben vor der ersten Tankung | sonst ist der Wert am Anfang viel zu hoch |
 | 30.12.2026 | Kurse von Yahoo Finance (inoffiziell), austauschbar in `kurse.py` | kein Konto und kein Schlüssel nötig; fällt es aus, geht es von Hand |
 | 30.12.2026 | Repository öffentlich | sonst könnten installierte Programme keine Updates laden |
+| 30.12.2026 | Eine Hauptkategorie pro Buchung, dazu freie Stichwörter | zwei Kategorien würden in den Summen doppelt zählen |
+| 30.12.2026 | Fixkosten sind nur Ausgaben; Sparraten zu „Sparen & Budgets“, Gehalt zu „Einkommen“ | jeder Bereich zeigt nur, was dort hingehört |
+| 30.12.2026 | Automatisch gebucht wird nur, was der Benutzer selbst dafür angehakt hat | fixe Daueraufträge ohne Nachfrage, sonst bleibt es beim Bestätigen |
+| 30.12.2026 | Gemeinsame Fahrzeugkosten werden nach gefahrenen km aufgeteilt | die km sind durch die Tankungen schon bekannt |
+| 30.12.2026 | Geld von Mitzahlern senkt die Kosten und ist kein Einkommen | sonst stimmen Einkommen und Sparquote nicht |
