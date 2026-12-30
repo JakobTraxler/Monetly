@@ -1,0 +1,96 @@
+# Prüft jede Änderung. Steht auf „main“ eine neue Versionsnummer (app/core.py → VERSION), wird Monetly für Windows gebaut und
+# unter „Releases“ veröffentlicht. Installierte Programme laden sich die neue Version von dort.
+name: Prüfen, bauen, veröffentlichen
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pruefen:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      neu: ${{ steps.v.outputs.neu }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Pakete
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1
+          pip install -r requirements.txt pytest pyflakes
+      - run: python -m pyflakes app main.py
+      - run: python -m pytest -q
+      - id: v
+        name: Neue Version?
+        run: |
+          V=$(python -c "from app.core import VERSION; print(VERSION)")
+          python -c "from app.changelog import VERSIONEN as v; from app.core import VERSION as n; assert v[0][0] == n, 'changelog.py passt nicht zur VERSION'"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$V" >/dev/null; then echo "neu=false" >> "$GITHUB_OUTPUT"
+          else echo "neu=true" >> "$GITHUB_OUTPUT"; fi
+
+  windows:
+    needs: pruefen
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.pruefen.outputs.neu == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt pyinstaller
+      - name: Programm bauen
+        run: >
+          pyinstaller --noconfirm --windowed --name Monetly --icon app\assets\icon.ico
+          --add-data "app\assets;app\assets" --add-data "LICENSE;." main.py
+      - name: Fertiges Programm testen
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\Monetly\Monetly.exe -ArgumentList '--bautest','bautest.txt' -Wait -PassThru
+          Get-Content bautest.txt -Encoding UTF8
+          if ($p.ExitCode -ne 0) { exit 1 }
+      - name: Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DMyAppVersion=${{ needs.pruefen.outputs.version }}" installer.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-Item dist\Monetly-Setup.exe | Select-Object Name, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/Monetly-Setup.exe
+          if-no-files-found: error
+
+  release:
+    needs: [pruefen, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: out
+      - name: Veröffentlichen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ needs.pruefen.outputs.version }}
+        run: |
+          python3 - > notes.md <<'PY'
+          from app.changelog import VERSIONEN
+          v, datum, titel, punkte = VERSIONEN[0]
+          print(f"**{titel}** ({datum})\n")
+          print("\n".join(f"- {p}" for p in punkte))
+          print("\n**Download für Windows 10/11:** `Monetly-Setup.exe`")
+          PY
+          gh release create "v$V" out/Monetly-Setup.exe --target "$GITHUB_SHA" --title "Monetly $V" --notes-file notes.md --latest

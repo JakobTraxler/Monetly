@@ -1,0 +1,23 @@
+# Private Daten – nie ins Repository
+*.xlsx
+*.xls
+*.xlsm
+*.csv
+*.db
+*.db-*
+*.zip
+*.pdf
+*.heic
+Daten/
+Sicherungen/
+config.json
+fehler.log
+# Bau
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+build/
+dist/
+*.spec
+bautest.txt
