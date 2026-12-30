@@ -324,3 +324,28 @@ def test_tacho_und_ki_nachrechnen():
     assert G.ki_pruefen(dict(gut, liter="45,20", preis_pro_liter="1639", betrag="74,08"), [], [], fz)["sicher"]
     assert G.ki_pruefen(dict(gut, tankstelle="leer", ort="leer"), [], [], fz)["ort"] is None
     assert G.ki_pruefen(dict(gut, art="anderes"), [], [], fz) is None and G.ki_pruefen(dict(art="tacho", km_stand=96900), [], [], fz)["fahrzeug_id"] == 1
+
+
+def test_neues_wertpapier_mit_dividende_in_einer_datei(db):
+    from app import bankimport as B
+    from app import rechnen as R
+    k = db.save("konten", dict(name="TR"))
+    def z(i, d, b, art, **x):
+        return dict(id=i, datum=d, betrag=b, text="Beispiel ETF", papier="Beispiel ETF", isin="IE00B4L5Y983", klasse="FUND", wert_art=art, stueck=x.get("stueck"))
+    u = [z("0", "2026-01-02", 100, "dividende"), z("1", "2026-05-02", 7000, "verkauf", stueck=0.5), z("2", "2026-05-02", -15000, "kauf", stueck=1.5), z("3", "2026-06-02", 725, "dividende")]
+    B.vorschlagen(db, k, u)
+    assert [x["an"] for x in u] == [False, True, True, True]      # Dividende vor dem ersten Kauf: gehört zu etwas Älterem
+    B.uebernehmen(db, k, u)
+    w = db.one("SELECT * FROM werte")
+    assert R.bestand(db, w)[0] == 1.0 and R.dividenden(db, w["id"]) == 725 and db.wert("SELECT COUNT(*) FROM werte") == 1
+
+
+def test_ki_antwort_wird_geprueft():
+    from app import bankimport as B
+    t = ["POS 12 K1 MUSTERLADEN LINZ", "Gasthof Muster"]
+    k = ["Lebensmittel", "Essen gehen"]
+    roh = [dict(nr=1, name="MUSTERLADEN", kategorie="Lebensmittel"), dict(nr=2, name="Hotel Erfunden", kategorie="Erfunden"), dict(nr=9, name="x", kategorie=k[0]), "kaputt", dict(nr="1")]
+    assert B.ki_pruefen(roh, t, k) == {t[0]: ("Musterladen", "Lebensmittel")}
+    u = dict(was="ausgabe", kategorie=None, text="Muster", zweck="Rechnung AT12 3456 7890 1234 5678 Nr 99887766")
+    assert "3456" not in B.ki_text(u) and "99887766" not in B.ki_text(u)
+    assert B.fuer_ki([u, dict(u), dict(u, kategorie=("Sprit", "ausgabe")), dict(u, was="kauf")]) == {"ausgabe": [B.ki_text(u)]}

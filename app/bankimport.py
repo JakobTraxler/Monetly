@@ -319,6 +319,10 @@ def vorschlagen(db, konto, umsaetze):
     personen = db.all("SELECT * FROM personen")
     papiere = {r["isin"]: r for r in db.all("SELECT * FROM werte WHERE isin IS NOT NULL AND archiv=0")}
     gelernt = _gelernt(db)
+    neue = {}                                   # ISIN → erster Kauf in dieser Datei: Dividenden und Verkäufe danach gehören dazu
+    for u in frei.values():
+        if u.get("wert_art") == "kauf" and u.get("stueck") and u["isin"] and u["isin"] not in papiere:
+            neue[u["isin"]] = min(u["datum"], neue.get(u["isin"], "9"))
     konten = [r["id"] for r in db.all("SELECT id FROM konten WHERE archiv=0 AND id<>?", (konto,))]
     for u in frei.values():
         u.update(was="einnahme" if u["betrag"] > 0 else "ausgabe", an=True, hinweis="")
@@ -329,8 +333,9 @@ def vorschlagen(db, konto, umsaetze):
             r = papiere.get(u["isin"])
             u.update(was=art, wert=r["id"] if r else None)
             if not r:
-                u["hinweis"] = "Wird als neues Wertpapier angelegt" if art == "kauf" else "Wertpapier noch nicht in Monetly"
-                u["an"] = art == "kauf"
+                dabei = neue.get(u["isin"], "9") <= u["datum"]
+                u["hinweis"] = "Wird als neues Wertpapier angelegt" if art == "kauf" else "Gehört zum neuen Wertpapier" if dabei else "Wertpapier noch nicht in Monetly"
+                u["an"] = art == "kauf" or dabei
             elif art != "dividende" and r["seit"] and u["datum"] <= r["seit"] and r["menge"]:
                 u.update(an=False, hinweis=f"Vermutlich schon in deinem Anfangsbestand vom {r['seit'][8:]}.{r['seit'][5:7]}.{r['seit'][:4]}")
             if art == "verkauf" and not u.get("stueck"):
@@ -373,6 +378,50 @@ def _kategorie(u, gelernt):
     return next(((k, art) for k, m in WORTE if re.search(m, alles)), None)
 
 
+# ---------------------------------------------------------------- Mit KI sortieren
+def _unleserlich(t):
+    """Sieht der Name nach Banktext statt nach einem Geschäft aus?"""
+    return bool(re.search(r"\d{3,}|[*/\\]|\s{2,}", t)) or len(t) > 32 or (len(t) > 14 and t.upper() == t)
+
+
+def fuer_ki(umsaetze):
+    """{art: [text]} – was die Regeln nicht einordnen konnten oder schlecht lesbar ist; gleiche Texte nur einmal."""
+    out = {}
+    for u in umsaetze:
+        if u["was"] in ("ausgabe", "einnahme") and (not u["kategorie"] or _unleserlich(u["text"])):
+            t = ki_text(u)
+            if t not in out.setdefault(u["was"], []):
+                out[u["was"]].append(t)
+    return {a: t for a, t in out.items() if t}
+
+
+def ki_text(u):
+    """Was die KI zu sehen bekommt: Name und Verwendungszweck, ohne Kontonummern, Beträge und Datum"""
+    z = u.get("zweck") or ""
+    t = u["text"] if not z or _norm(z).startswith(_norm(u["text"])) and len(u["text"]) > 12 else f"{u['text']} | {z}"
+    return _sauber(re.sub(r"\b[A-Z]{2}\d{2}[ \dA-Z]{11,30}\b|\b\d{5,}\b", " ", t))[:110]
+
+
+def ki_pruefen(antwort, texte, kategorien):
+    """Antwort der KI auf das Glaubhafte kürzen. → {text: (name oder None, kategorie oder None)}
+    Ein Name zählt nur, wenn jedes Wort wirklich im Banktext steht; erfundene Kategorien fallen weg."""
+    out = {}
+    for z in antwort:
+        if not isinstance(z, dict) or not isinstance(z.get("nr"), int) or not 1 <= z["nr"] <= len(texte):
+            continue
+        t = texte[z["nr"] - 1]
+        name = _sauber(z.get("name"))[:60]
+        worte = re.findall(r"\w+", _norm(name))
+        if len(name) < 2 or not worte or not re.search(r"[^\W\d]", name) or any(w not in _norm(t) for w in worte):
+            name = None
+        elif name.upper() == name and len(name) > 4:
+            name = " ".join(w if len(w) <= 3 else w.capitalize() for w in name.split(" "))
+        kat = z.get("kategorie") if z.get("kategorie") in kategorien else None
+        if t not in out and (name or kat):
+            out[t] = (name, kat)
+    return out
+
+
 # ---------------------------------------------------------------- Übernehmen
 def uebernehmen(db, konto, umsaetze, saldo=None):
     """Schreibt alles Angehakte (ganz oder gar nicht). saldo: (datum, cent) laut Bank – dann wird der Anfangsstand des Kontos so gesetzt, dass es stimmt.
@@ -381,7 +430,7 @@ def uebernehmen(db, konto, umsaetze, saldo=None):
     kz, papiere = f"k{konto}:", {}
     an = [u for u in umsaetze if u["an"] and u["was"] not in ("da", "aus")]
     with db.con:
-        for u in sorted(an, key=lambda u: u["datum"]):
+        for u in sorted(an, key=lambda u: (u["datum"], u["was"] != "kauf")):
             kenn, b, was = kz + u["id"], abs(u["betrag"]), u["was"]
             if was == "verbinden":
                 _verbinden(db, konto, u, kenn)
@@ -397,7 +446,7 @@ def uebernehmen(db, konto, umsaetze, saldo=None):
                 db._save("zahlungen", dict(person_id=u["person"], datum=u["datum"], betrag=b, konto_id=konto, notiz=u.get("zweck") or None, bank_id=kenn))
                 n["neu"] += 1
                 continue
-            w = dict(datum=u["datum"], betrag=b, text=u["text"], konto_id=konto, bank_id=kenn, notiz=(u.get("zweck") or None) if u.get("zweck") != u["text"] else None)
+            w = dict(datum=u["datum"], betrag=b, text=u["text"], konto_id=konto, bank_id=kenn, notiz=next((x for x in (u.get("zweck"), u.get("original")) if x and x != u["text"]), None))
             if was in ("ausgabe", "einnahme"):
                 k = u.get("kategorie")
                 w.update(art=was, kategorie_id=k if isinstance(k, int) else db.kategorie(*k) if k else None, brutto=u.get("brutto"))

@@ -411,3 +411,59 @@ def test_hohes_fenster_wird_scrollbar(fenster, auto_id):
     d._rechnen("preis")
     assert d.speichern() is None
     d.close()
+
+
+def test_ki_sortiert_nur_offenes(fenster, monkeypatch):
+    import time
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication, QMessageBox
+    from app import ki
+    monkeypatch.setattr(QMessageBox, "information", lambda *a: None)
+    monkeypatch.setattr(ki, "aktiv", lambda: True)
+    gefragt = []
+
+    def antwort(texte, kats, art):
+        gefragt.extend(texte)
+        time.sleep(0.05)
+        return [dict(nr=i, name="MUSTERLADEN" if "MUSTERLADEN" in t else "Pizzeria", kategorie="Freizeit") for i, t in enumerate(texte, 1)]
+    monkeypatch.setattr(ki, "umsaetze_sortieren", antwort)
+    db = fenster.db
+    k = db.save("konten", dict(name="Giro"))
+    u = [dict(datum="2026-05-02", betrag=-500, text="K1 4711 MUSTERLADEN 4020", id="a"), dict(datum="2026-05-03", betrag=-700, text="Pizzeria Test", id="b"), dict(datum="2026-05-04", betrag=-900, text="Unbekannt Eins", id="c")]
+    d = DG.BankDialog(fenster, dict(bank="Kontoauszug", umsaetze=u, saldo=None, ausgelassen=[]))
+    d.konto.setCurrentIndex(d.konto.findData(k))
+    d._fuellen()
+    hand = d.zeilen[2][2]
+    hand.setCurrentIndex(hand.findText("Reisen"))                  # von Hand gewählt, während die KI noch arbeitet
+    ende = time.time() + 5
+    while time.time() < ende and not d.zeilen[0][0].get("ki"):
+        QApplication.processEvents()
+        time.sleep(0.01)
+    assert len(gefragt) == 2                                       # die Pizzeria kennt Monetly selbst
+    assert d.t.item(0, 1).text() == "Musterladen" and d.zeilen[0][2].currentText() == "Freizeit" and "KI" in d.t.item(0, 5).text()
+    assert d.zeilen[1][2].currentText() == "Essen gehen" and hand.currentText() == "Reisen"
+    d.t.item(1, 0).setCheckState(Qt.Unchecked)
+    d.done(1)
+    assert d.speichern() is None
+    b = db.one("SELECT * FROM buchungen WHERE bank_id LIKE '%:a'")
+    assert b["text"] == "Musterladen" and "4711" in b["notiz"] and db.wert("SELECT COUNT(*) FROM buchungen") == 2
+
+
+def test_auszug_im_handy_ordner(fenster, tmp_path, monkeypatch):
+    import os
+    import time
+    from app import handy
+    o = tmp_path / "cloud"
+    o.mkdir()
+    for n, t in (("auszug.csv", "Datum;Text;Betrag\n02.05.2026;Laden;-5,00\n"), ("liste.csv", "a;b\n")):
+        (o / n).write_text(t)
+        os.utime(o / n, (time.time() - 60,) * 2)
+    fenster.config.set("handy_ordner", str(o))
+    assert len(handy.auszuege(fenster.config)) == 2 and handy.neue(fenster.config) == []
+    fenster.go("uebersicht")
+    monkeypatch.setattr("app.main_window.fragen", lambda *a: True)
+    fenster.go(("auszug", str(o / "liste.csv")))                  # kein Kontoauszug: ausblenden, Datei bleibt
+    assert (o / "liste.csv").exists() and [f.name for f in handy.auszuege(fenster.config)] == ["auszug.csv"]
+    monkeypatch.setattr(fenster, "dialog", lambda d: True)
+    fenster.go(("auszug", str(o / "auszug.csv")))
+    assert (o / "Erledigt" / "auszug.csv").exists() and handy.auszuege(fenster.config) == []
