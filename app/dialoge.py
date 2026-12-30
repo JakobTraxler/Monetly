@@ -1,14 +1,15 @@
 """Alle Eingabefenster."""
 import json
+from datetime import date
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QLineEdit, QListWidget,
-                               QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QTableWidget, QTableWidgetItem,
+                               QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton,
                                QVBoxLayout, QWidget)
 
 from . import rechnen as R
-from .core import ARTEN, FAHRZEUGARTEN, RHYTHMEN, WERTARTEN, datum, euro, zahl
-from .widgets import (DateienFeld, DatumFeld, Dlg, GeldFeld, SymbolFeld, ZahlFeld, auswahl, fragen, icons, knopf, label,
+from .core import ARTEN, FAHRZEUGARTEN, cent_lesen, datum, euro, zahl
+from .widgets import (DateienFeld, DatumFeld, Dlg, GeldFeld, MitzahlerFeld, SymbolFeld, ZahlFeld, auswahl, fragen, icons, knopf, label,
                       liste_aus)
 
 ART_SYMBOL = {"ausgabe": ("ausgaben", "#dc2626"), "einnahme": ("einnahmen", "#16a34a"), "sparen": ("sparschwein", "#7c3aed"),
@@ -27,8 +28,33 @@ def text(w):
     return t.strip() or None
 
 
-def fahrzeugwahl(db, wert, leer="Kein Fahrzeug / allgemein"):
-    return auswahl(liste_aus(db, "fahrzeuge", wert), wert, leer)
+def fahrzeugwahl(db, wert, gruppe=None, leer="Kein Fahrzeug / allgemein"):
+    """Fahrzeuge und darunter Wechselkennzeichen / gemeinsame Kosten. currentData: id oder „g<id>“ – mit zuordnung() lesen."""
+    g = [(f"g{i}", n, s or "tauschen", f) for i, n, s, f in liste_aus(db, "gruppen", gruppe)]
+    return auswahl(liste_aus(db, "fahrzeuge", wert) + g, f"g{gruppe}" if gruppe else wert, leer)
+
+
+def zuordnung(combo):
+    """dict(fahrzeug_id, gruppe_id) aus fahrzeugwahl()"""
+    d = combo.currentData()
+    return dict(fahrzeug_id=None, gruppe_id=int(d[1:])) if isinstance(d, str) else dict(fahrzeug_id=d, gruppe_id=None)
+
+
+def stichworte(t):
+    """„Rom,  urlaub, Rom“ → „Rom, urlaub“"""
+    out = {}
+    for x in (t or "").replace(";", ",").split(","):
+        if x.strip():
+            out.setdefault(x.strip().lower(), x.strip())
+    return ", ".join(out.values()) or None
+
+
+def alle_stichworte(db):
+    out = {}
+    for r in db.all("SELECT DISTINCT stichworte s FROM buchungen WHERE stichworte IS NOT NULL"):
+        for x in r["s"].split(", "):
+            out.setdefault(x.lower(), x)
+    return sorted(out.values(), key=str.lower)
 
 
 def chips(eintraege, fn):
@@ -48,36 +74,51 @@ def chips(eintraege, fn):
 
 
 class BuchungDialog(Dlg):
-    """Einnahme, Ausgabe, Sparen oder Umbuchung. Bei Ausgaben für ein Fahrzeug auf Wunsch gleich mit Service-Eintrag."""
+    """Einnahme, Ausgabe, Sparen oder Umbuchung. Seltenes steckt hinter „Mehr“."""
 
-    def __init__(self, parent, db, art="ausgabe", id_=None, vorgabe=None, service=False):
+    def __init__(self, parent, db, art="ausgabe", id_=None, vorgabe=None):
         r = dict(db.one("SELECT * FROM buchungen WHERE id=?", (id_,))) if id_ else dict(vorgabe or {})
         self.db, self.id_, self.r, self.art = db, id_, r, r.get("art", art)
-        titel = "Reparatur / Service" if service else ARTEN[self.art]
-        super().__init__(parent, titel + (" bearbeiten" if id_ else ""), *ART_SYMBOL[self.art], breite=580)
+        super().__init__(parent, ARTEN[self.art] + (" bearbeiten" if id_ else ""), *ART_SYMBOL[self.art], breite=600)
         g = r.get
         if not id_:
             zuletzt = db.all("""SELECT * FROM (SELECT * FROM buchungen WHERE art=? AND id NOT IN (SELECT buchung_id FROM tankungen)
-                AND fixkosten_id IS NULL AND (?=0 OR fahrzeug_id IS NOT NULL) ORDER BY id DESC) GROUP BY text ORDER BY id DESC LIMIT 3""",
-                             (self.art, int(service)))
+                AND fixkosten_id IS NULL AND reparatur_id IS NULL ORDER BY id DESC) GROUP BY text ORDER BY id DESC LIMIT 3""", (self.art,))
             if zuletzt:
                 self.aussen.insertWidget(1, chips([(f"{z['text']} · {euro(z['betrag'])}", z) for z in zuletzt if z["text"]], self._vorschlag))
         self.betrag = GeldFeld(abs(g("betrag")) if g("betrag") is not None else None)
         self.text = QLineEdit(g("text", ""))
-        self.text.setPlaceholderText({"ausgabe": "z. B. Einkauf, Zahnriemen …", "einnahme": "z. B. Gehalt Dezember",
-                                      "sparen": "z. B. Sparrate", "umbuchung": "z. B. Bargeld abgehoben"}[self.art])
+        self.text.setPlaceholderText({"ausgabe": "z. B. Einkauf, Kinokarten …", "einnahme": "z. B. Gehalt Dezember",
+                                      "sparen": "z. B. Extra gespart", "umbuchung": "z. B. Bargeld abgehoben"}[self.art])
         self.datum = DatumFeld(g("datum"), optional=True, neu=not id_)
-        self.form.addRow("Betrag", self.betrag)
+        self.form.addRow("Netto (am Konto)" if self.art == "einnahme" else "Betrag", self.betrag)
         self.form.addRow("Bezeichnung", self.text)
         self.form.addRow("Datum", self.datum)
-        self.kat = self.fz = self.km = self.ziel = self.zielkonto = self.svc = self.anteil = None
-        self.entnahme = self.einmalig = None
+        self.kat = self.fz = self.km = self.ziel = self.zielkonto = self.entnahme = self.einmalig = self.mit = self.erspart = None
+        self.brutto = self.sonder = self.wert = self.stueck = self.stich = None
+        self.mehr = []                          # Felder, die erst „Mehr“ zeigt
         if self.art in ("ausgabe", "einnahme"):
             self.kat = auswahl(liste_aus(db, "kategorien", g("kategorie_id"), "art=?", (self.art,)), g("kategorie_id"), "Ohne Kategorie")
             self.form.addRow("Kategorie", self.kat)
-            self.fz = fahrzeugwahl(db, g("fahrzeug_id"))
+        if self.art == "einnahme":
+            self.brutto = GeldFeld(g("brutto"), "freiwillig, nur zur Information")
+            self.sonder = QCheckBox("Sonderzahlung (Urlaubsgeld, Weihnachtsgeld, Prämie …)")
+            self.sonder.setChecked(bool(g("sonder")))
+            self.abzug = label("", "hint")
+            self.details = QPlainTextEdit("\n".join(f"{a}: {euro(b)}" for a, b in json.loads(g("details") or "[]")))
+            self.details.setPlaceholderText("Je Zeile ein Teil vom Brutto, z. B.\nGrundgehalt: 1.000\nÜberstunden: 120")
+            self.details.setFixedHeight(72)
+            self.form.addRow("Brutto", self.brutto)
+            self.form.addRow("", self.abzug)
+            self.form.addRow("", self.sonder)
+            self.form.addRow("Aufgeteilt in", self.details)
+            self.brutto.textChanged.connect(self._abzug)
+            self.betrag.textChanged.connect(self._abzug)
+            self.kat.currentIndexChanged.connect(self._abzug)
+        if self.kat is not None and db.wert("SELECT COUNT(*) FROM fahrzeuge"):
+            self.fz = fahrzeugwahl(db, g("fahrzeug_id"), g("gruppe_id"))
             self.fz.currentIndexChanged.connect(self._fahrzeug)
-            self.km = ZahlFeld(g("km"))
+            self.km = ZahlFeld(g("km"), "freiwillig")
             self.km.textChanged.connect(self._km_pruefen)
             self.datum.geaendert.connect(self._km_pruefen)
             self.km_hinweis = label("", "warnBox", True)
@@ -87,9 +128,6 @@ class BuchungDialog(Dlg):
         if self.art == "sparen":
             self.ziel = auswahl(liste_aus(db, "sparziele", g("sparziel_id")), g("sparziel_id"), "Ohne Ziel")
             self.form.addRow("Sparziel", self.ziel)
-            self.entnahme = QCheckBox("Entnahme (Geld kommt aus dem Ersparten zurück)")
-            self.entnahme.setChecked((g("betrag") or 0) < 0)
-            self.form.addRow("", self.entnahme)
         hat_konten = db.wert("SELECT COUNT(*) FROM konten")
         self.konto = auswahl(liste_aus(db, "konten", g("konto_id")), g("konto_id"), "Kein Konto")
         if hat_konten or self.art == "umbuchung":
@@ -97,67 +135,110 @@ class BuchungDialog(Dlg):
         if self.art in ("umbuchung", "sparen") and (hat_konten or self.art == "umbuchung"):
             self.zielkonto = auswahl(liste_aus(db, "konten", g("ziel_konto_id")), g("ziel_konto_id"), "Kein Konto")
             self.form.addRow("Auf Konto", self.zielkonto)
+        if self.art == "sparen":
+            w = liste_aus(db, "werte", g("wert_id"), "menge IS NOT NULL")
+            if w:
+                self.wert = auswahl(w, g("wert_id"), "Kein Wertpapier")
+                self.stueck = ZahlFeld(None, "wird aus Betrag und Kurs berechnet")
+                self.stueck.setText(stueck_text(g("stueck")))
+                self.form.addRow("Wertpapier gekauft", self.wert)
+                self.form.addRow("Stück", self.stueck)
+                self.wert.currentIndexChanged.connect(lambda _: self.form.setRowVisible(self.stueck, self.wert.currentData() is not None))
+                self.form.setRowVisible(self.stueck, self.wert.currentData() is not None)
+            self.entnahme = QCheckBox("Entnahme (Geld kommt aus dem Ersparten zurück)")
+            self.entnahme.setChecked((g("betrag") or 0) < 0)
+            self.form.addRow("", self.entnahme)
         if self.art == "ausgabe":
-            self.anteil = GeldFeld(g("anteil"), "nur bei geteilten Kosten")
-            self.anteil.setToolTip("Bei gemeinsamen Kosten: Was davon zahlst du? In Auswertungen zählt dein Anteil, am Konto der volle Betrag.")
-            self.form.addRow("Mein Anteil", self.anteil)
+            alt = db.all("SELECT p.name, m.betrag FROM mitzahler m JOIN personen p ON p.id=m.person_id WHERE buchung_id=?", (id_ or 0,))
+            self.mit = MitzahlerFeld(db, [(x["name"], x["betrag"]) for x in alt])
+            self.anteil = GeldFeld(g("anteil") if not alt else None, "ganzer Betrag")
+            self.anteil.setToolTip("In Auswertungen zählt dein Anteil, am Konto der volle Betrag. Mit „Wer zahlt mit?“ wird er ausgerechnet.")
+            self.erspart = QCheckBox("Aus Erspartem bezahlt (belastet „Übrig“ in diesem Monat nicht)")
+            self.erspart.setChecked(bool(g("erspart")))
             self.einmalig = QCheckBox("Große Anschaffung (extra ausweisen, z. B. Autokauf)")
             self.einmalig.setChecked(bool(g("einmalig")))
-            self.form.addRow("", self.einmalig)
-            s = db.one("SELECT * FROM service WHERE buchung_id=?", (id_,)) if id_ else None
-            self.svc_alt = s
-            self.svc = QCheckBox("Auch in die Service-Liste eintragen")
-            self.svc.setChecked(bool(s) or service)
-            self.iv_km = ZahlFeld(s["intervall_km"] if s else None, "z. B. 15.000")
-            self.iv_mo = ZahlFeld(s["intervall_monate"] if s else None, "z. B. 12")
-            self.iv = QWidget()
-            h = QHBoxLayout(self.iv)
-            h.setContentsMargins(0, 0, 0, 0)
-            self.iv_text = label("km oder alle")
-            h.addWidget(label("alle"))
-            h.addWidget(self.iv_km)
-            h.addWidget(self.iv_text)
-            h.addWidget(self.iv_mo)
-            h.addWidget(label("Monate"))
-            self.form.addRow("", self.svc)
-            self.form.addRow("Wieder fällig", self.iv)
-            self.svc.toggled.connect(self._fahrzeug)
+            self._mehr("Wer zahlt mit?", self.mit, alt)
+            self._mehr("Mein Anteil", self.anteil, alt or g("anteil") is not None)
+            self._mehr("", self.erspart, g("erspart"))
+            self._mehr("", self.einmalig, g("einmalig"))
+            self.mit.geaendert.connect(self._anteil)
+            self.betrag.textChanged.connect(self._anteil)
+        if self.art in ("ausgabe", "einnahme"):
+            self.stich = QLineEdit(g("stichworte") or "")
+            self.stich.setPlaceholderText("mit Beistrich trennen, z. B. Urlaub Rom, Garten")
+            self.stich.setToolTip("Damit findest du Buchungen quer über alle Kategorien wieder.\nSchon verwendet: " + (", ".join(alle_stichworte(db)[:20]) or "noch keine"))
+            self._mehr("Stichwörter", self.stich, g("stichworte"))
         self.notiz = notizfeld(g("notiz"))
         self.form.addRow("Notiz", self.notiz)
         self.dateien = DateienFeld(db, "buchung_id", id_)
         self.form.addRow("Fotos und Belege", self.dateien)
+        if self.mehr:
+            self.b_mehr = knopf("Mehr: " + ("Mitzahler, Stichwörter, Anschaffung …" if self.art == "ausgabe" else "Stichwörter"), self._mehr_zeigen, "spalten")
+            self.b_mehr.setAutoDefault(False)
+            self.aussen.addWidget(self.b_mehr, 0, Qt.AlignLeft)
+            self.b_mehr.setVisible(not all(an for _w, an in self.mehr))
         self.fertig()
         self._fahrzeug()
+        self._abzug()
+        if self.mit:
+            self._anteil()
         self.betrag.setFocus()
+
+    def _mehr(self, titel, w, an):
+        self.form.addRow(titel, w)
+        self.form.setRowVisible(w, bool(an))
+        self.mehr.append((w, bool(an)))
+
+    def _mehr_zeigen(self):
+        for w, _an in self.mehr:
+            self.form.setRowVisible(w, True)
+        self.b_mehr.hide()
+        QTimer.singleShot(0, self.adjustSize)
+
+    def _anteil(self, *_):
+        s, b = self.mit.summe(), self.betrag.cent()
+        if self.mit.zeilen:
+            self.anteil.setText(euro(max(0, b - s)) if b is not None else "")
+        elif not self.anteil.isEnabled():
+            self.anteil.clear()
+        self.anteil.setEnabled(not self.mit.zeilen)
+
+    def _abzug(self, *_):
+        if self.brutto is None:
+            return
+        lohn = self.kat.currentText() in ("Gehalt", "Sonderzahlung", "Zivildienst / Bundesheer") or self.brutto.cent() or self.sonder.isChecked()
+        b, n = self.brutto.cent(), self.betrag.cent()
+        for w in (self.brutto, self.sonder, self.details):
+            self.form.setRowVisible(w, bool(lohn))
+        t = "" if not b or not n else f"Abzüge {euro(b - n)} ({zahl(100 * (b - n) / b, 1)} %)" if n <= b else "Netto ist höher als Brutto. Stimmt das so?"
+        self.abzug.setText(t)
+        self.form.setRowVisible(self.abzug, bool(t))
 
     def _vorschlag(self, z):
         self.text.setText(z["text"])
         self.betrag.setText(euro(abs(z["betrag"])))
-        for w, k in ((self.kat, "kategorie_id"), (self.konto, "konto_id"), (self.ziel, "sparziel_id"), (self.zielkonto, "ziel_konto_id"),
-                     (self.fz, "fahrzeug_id")):
+        for w, k in ((self.kat, "kategorie_id"), (self.konto, "konto_id"), (self.ziel, "sparziel_id"), (self.zielkonto, "ziel_konto_id")):
             if w is not None:
                 w.setCurrentIndex(max(0, w.findData(z[k])))
+        if self.fz is not None:
+            self.fz.setCurrentIndex(max(0, self.fz.findData(f"g{z['gruppe_id']}" if z["gruppe_id"] else z["fahrzeug_id"])))
 
     def _fahrzeug(self, *_):
         if self.fz is None:
             return
-        f = self.fz.currentData()
+        f = zuordnung(self.fz)["fahrzeug_id"]
         self.form.setRowVisible(self.km, f is not None)
         if f is not None:
             r = self.db.one("SELECT einheit FROM fahrzeuge WHERE id=?", (f,))
             stand = R.aktueller_km(self.db, f)
             self.form.labelForField(self.km).setText("Betriebsstunden" if r["einheit"] == "h" else "km-Stand")
-            self.km.setPlaceholderText(f"zuletzt {zahl(stand)}" if stand else "")
-        if self.svc is not None:
-            self.form.setRowVisible(self.svc, f is not None)
-            self.form.setRowVisible(self.iv, f is not None and self.svc.isChecked())
-            if f is not None:
-                self.iv_text.setText(("Stunden" if r["einheit"] == "h" else "km") + " oder alle")
+            self.km.setPlaceholderText(f"freiwillig, zuletzt {zahl(stand)}" if stand else "freiwillig")
         self._km_pruefen()
         QTimer.singleShot(0, self.adjustSize)
 
     def _km_pruefen(self, *_):
-        p = R.km_problem(self.db, self.fz.currentData(), self.datum.iso(), self.km.ganz(), self.id_) if self.fz.currentData() else None
+        f = zuordnung(self.fz)["fahrzeug_id"]
+        p = R.km_problem(self.db, f, self.datum.iso(), self.km.ganz(), self.id_) if f else None
         self.km_hinweis.setText(f"Passt der km-Stand? {p}" if p else "")
         self.form.setRowVisible(self.km_hinweis, bool(p))
 
@@ -171,33 +252,63 @@ class BuchungDialog(Dlg):
         w = dict(art=self.art, betrag=b, datum=self.datum.iso(), text=self.text.text().strip(), konto_id=self.konto.currentData(),
                  notiz=text(self.notiz))
         if self.kat is not None:
-            f = self.fz.currentData()
-            w.update(kategorie_id=self.kat.currentData(), fahrzeug_id=f, km=self.km.ganz() if f else None)
+            w["kategorie_id"] = self.kat.currentData()
             w["text"] = w["text"] or (self.kat.currentText() if w["kategorie_id"] else ARTEN[self.art])
+        if self.fz is not None:
+            w.update(zuordnung(self.fz))
+            w["km"] = self.km.ganz() if w["fahrzeug_id"] else None
+        if self.stich is not None:
+            w["stichworte"] = stichworte(self.stich.text())
+        if self.brutto is not None:
+            teile = []
+            for z in self.details.toPlainText().splitlines():
+                if z.strip():
+                    n, _t, x = z.rpartition(":")
+                    if not n.strip() or cent_lesen(x) is None:
+                        return f"„{z.strip()}“: Bitte so schreiben: Überstunden: 120"
+                    teile.append([n.strip(), cent_lesen(x)])
+            w.update(brutto=self.brutto.cent(), sonder=int(self.sonder.isChecked()), details=json.dumps(teile, ensure_ascii=False) if teile else None)
         if self.ziel is not None:
             w["sparziel_id"] = self.ziel.currentData()
         if self.zielkonto is not None:
             w["ziel_konto_id"] = self.zielkonto.currentData()
-            if self.art == "umbuchung" and (not w["konto_id"] or not w["ziel_konto_id"] or w["konto_id"] == w["ziel_konto_id"]):
-                return "Bitte zwei verschiedene Konten wählen (anlegen unter Einstellungen → Konten)."
+            if self.art == "umbuchung" and (not w["konto_id"] or not w["ziel_konto_id"]):
+                return "Bitte zwei Konten wählen (anlegen unter Vermögen → + Neu → Konto)."
+            if w["konto_id"] and w["konto_id"] == w["ziel_konto_id"]:
+                return "Bitte zwei verschiedene Konten wählen."
+        if self.wert is not None:
+            wid = self.wert.currentData()
+            w.update(wert_id=wid, stueck=None)
+            if wid:
+                k = R.kurs_am(self.db, wid, w["datum"] or date.today().isoformat())
+                st = self.stueck.wert() or (abs(b) / 100 / k if k else None)
+                if not st:
+                    return "Für dieses Wertpapier gibt es noch keinen Kurs. Bitte die Stückzahl eintragen."
+                w["stueck"] = round(st if b > 0 else -st, 8)
         w["text"] = w["text"] or ARTEN[self.art]
-        if self.anteil is not None:
-            a = self.anteil.cent()
+        personen = []
+        if self.mit is not None:
+            try:
+                personen = self.mit.wert()
+            except ValueError as e:
+                return str(e)
+            a = b - sum(c for _n, c in personen) if personen else self.anteil.cent()
             if a is not None and not 0 <= a <= b:
-                return "Dein Anteil muss zwischen 0 und dem Betrag liegen."
-            w.update(anteil=a, einmalig=int(self.einmalig.isChecked()))
+                return "Die Mitzahler zahlen zusammen mehr als den ganzen Betrag." if personen else "Dein Anteil muss zwischen 0 und dem Betrag liegen."
+            w.update(anteil=a, einmalig=int(self.einmalig.isChecked()), erspart=int(self.erspart.isChecked()))
         with self.db.con:
             i = self.db._save("buchungen", w, self.id_)
-            if self.svc is not None:
-                if w["fahrzeug_id"] and self.svc.isChecked():
-                    self.db._save("service", dict(fahrzeug_id=w["fahrzeug_id"], buchung_id=i, datum=w["datum"], km=w["km"], arbeit=w["text"],
-                                                  intervall_km=self.iv_km.ganz(), intervall_monate=self.iv_mo.ganz()),
-                                  self.svc_alt["id"] if self.svc_alt else None)
-                elif self.svc_alt:
-                    self.db.con.execute("DELETE FROM service WHERE id=?", (self.svc_alt["id"],))
+            if self.mit is not None:
+                self.db.con.execute("DELETE FROM mitzahler WHERE buchung_id=?", (i,))
+                for n, c in personen:
+                    self.db.con.execute("INSERT INTO mitzahler VALUES(?,?,?)", (i, R.person(self.db, n), c))
         self.id_ = i
         self.dateien.uebernehmen(i)
         return None
+
+
+def stueck_text(m):
+    return "" if m is None else f"{m:.8f}".rstrip("0").rstrip(".").replace(".", ",")
 
 
 class TankDialog(Dlg):
@@ -314,165 +425,6 @@ class TankDialog(Dlg):
         return None
 
 
-class ServiceDialog(Dlg):
-    """Service-Arbeit ohne Kosten (mit Kosten: BuchungDialog mit Häkchen)."""
-
-    def __init__(self, parent, db, fahrzeug, id_=None):
-        r = db.one("SELECT * FROM service WHERE id=?", (id_,)) if id_ else None
-        super().__init__(parent, "Service-Arbeit bearbeiten" if id_ else "Service-Arbeit ohne Kosten", "werkzeug", "#0f766e")
-        self.db, self.id_, self.fahrzeug = db, id_, fahrzeug
-        g = (lambda k: r[k]) if r else (lambda k: None)
-        einheit = db.wert("SELECT einheit FROM fahrzeuge WHERE id=?", (fahrzeug,))
-        self.arbeit = QLineEdit(g("arbeit") or "")
-        self.arbeit.setPlaceholderText("z. B. Ölwechsel, Pickerl, Zahnriemen")
-        self.datum = DatumFeld(g("datum"), True, not id_)
-        self.km = ZahlFeld(g("km"), f"zuletzt {zahl(R.aktueller_km(db, fahrzeug))}")
-        self.ikm, self.imo = ZahlFeld(g("intervall_km"), "z. B. 15.000"), ZahlFeld(g("intervall_monate"), "z. B. 12 (Pickerl)")
-        self.erl = QCheckBox("Nicht mehr erinnern")
-        self.erl.setChecked(bool(g("erledigt")))
-        self.notiz = notizfeld(g("notiz"))
-        for t, w in (("Arbeit", self.arbeit), ("Gemacht am", self.datum), ("Bei Stunden" if einheit == "h" else "Bei km", self.km),
-                     (f"Wieder nach {einheit}", self.ikm), ("Wieder nach Monaten", self.imo), ("", self.erl), ("Notiz", self.notiz)):
-            self.form.addRow(t, w)
-        self.dateien = DateienFeld(db, "service_id", id_)
-        self.form.addRow("Fotos und Belege", self.dateien)
-        self.fertig()
-
-    def speichern(self):
-        a = self.arbeit.text().strip()
-        if not a:
-            return "Bitte die Arbeit eintragen."
-        if self.imo.ganz() and not self.datum.iso():
-            return "Für ein Intervall in Monaten wird ein Datum gebraucht."
-        if self.ikm.ganz() and self.km.ganz() is None:
-            return "Für dieses Intervall wird der Stand gebraucht, bei dem die Arbeit gemacht wurde."
-        i = self.db.save("service", dict(fahrzeug_id=self.fahrzeug, arbeit=a, datum=self.datum.iso(), km=self.km.ganz(), intervall_km=self.ikm.ganz(),
-                                         intervall_monate=self.imo.ganz(), erledigt=int(self.erl.isChecked()), notiz=text(self.notiz)), self.id_)
-        self.dateien.uebernehmen(i)
-        return None
-
-
-class FixDialog(Dlg):
-    def __init__(self, parent, db, id_=None, fahrzeug=None):
-        r = db.one("SELECT * FROM fixkosten WHERE id=?", (id_,)) if id_ else None
-        super().__init__(parent, "Fixkosten bearbeiten" if id_ else "Neue Fixkosten", "wiederholen", "#db2777")
-        self.db, self.id_ = db, id_
-        g = (lambda k: r[k]) if r else (lambda k: {"fahrzeug_id": fahrzeug}.get(k))
-        self.name = QLineEdit(g("name") or "")
-        self.name.setPlaceholderText("z. B. Miete, Kfz-Versicherung, ÖAMTC")
-        self.art = QComboBox()
-        for k, t in (("ausgabe", "Ausgabe"), ("einnahme", "Einnahme (z. B. Gehalt)"), ("sparen", "Sparrate")):
-            self.art.addItem(icons.icon(*ART_SYMBOL[k], 16), t, k)
-        self.art.setCurrentIndex(max(0, self.art.findData(g("art"))))
-        self.betrag = GeldFeld(g("betrag"))
-        self.anteil = GeldFeld(g("anteil"), "nur bei geteilten Kosten")
-        self.rh = QComboBox()
-        for m, t in RHYTHMEN:
-            self.rh.addItem(t, m)
-        if g("rhythmus") and self.rh.findData(g("rhythmus")) < 0:
-            self.rh.addItem(f"alle {g('rhythmus')} Monate", g("rhythmus"))
-        self.rh.setCurrentIndex(max(0, self.rh.findData(g("rhythmus"))))
-        self.naechste = DatumFeld(g("naechste"))
-        self.ende = DatumFeld(g("ende"), True, False, "läuft weiter")
-        self.kat = QComboBox()
-        self.fz = fahrzeugwahl(db, g("fahrzeug_id"))
-        self.ziel = auswahl(liste_aus(db, "sparziele", g("sparziel_id")), g("sparziel_id"), "Ohne Ziel")
-        self.konto = auswahl(liste_aus(db, "konten", g("konto_id")), g("konto_id"), "Kein Konto")
-        self.notiz = notizfeld(g("notiz"))
-        for t, w in (("Name", self.name), ("Art", self.art), ("Betrag", self.betrag), ("Mein Anteil", self.anteil), ("Wie oft", self.rh),
-                     ("Nächste Zahlung", self.naechste), ("Endet am", self.ende), ("Kategorie", self.kat), ("Fahrzeug", self.fz),
-                     ("Sparziel", self.ziel)):
-            self.form.addRow(t, w)
-        if db.wert("SELECT COUNT(*) FROM konten"):
-            self.form.addRow("Konto", self.konto)
-        self.form.addRow("Notiz", self.notiz)
-        self._kat = g("kategorie_id")
-        self.art.currentIndexChanged.connect(self._art)
-        self._art()
-        self.fertig()
-
-    def _art(self, *_):
-        a = self.art.currentData()
-        self.kat.clear()
-        self.kat.addItem("Ohne Kategorie", None)
-        for i, n, s, f in liste_aus(self.db, "kategorien", self._kat, "art=?", (a,)):
-            self.kat.addItem(icons.icon(s, f, 16), n, i)
-        self.kat.setCurrentIndex(max(0, self.kat.findData(self._kat)))
-        for w, an in ((self.kat, a != "sparen"), (self.fz, a == "ausgabe"), (self.ziel, a == "sparen"), (self.anteil, a == "ausgabe")):
-            self.form.setRowVisible(w, an)
-
-    def speichern(self):
-        b, n, a = self.betrag.cent(), self.name.text().strip(), self.art.currentData()
-        if not n or not b or b < 0:
-            return "Bitte Name und Betrag eingeben."
-        ant = self.anteil.cent() if a == "ausgabe" else None
-        if ant is not None and not 0 <= ant <= b:
-            return "Dein Anteil muss zwischen 0 und dem Betrag liegen."
-        d = self.naechste.iso()
-        w = dict(name=n, art=a, betrag=b, anteil=ant, rhythmus=self.rh.currentData(), naechste=d, ende=self.ende.iso(),
-                 kategorie_id=self.kat.currentData() if a != "sparen" else None, fahrzeug_id=self.fz.currentData() if a == "ausgabe" else None,
-                 sparziel_id=self.ziel.currentData() if a == "sparen" else None, konto_id=self.konto.currentData(), notiz=text(self.notiz))
-        alt = self.db.one("SELECT naechste FROM fixkosten WHERE id=?", (self.id_,)) if self.id_ else None
-        if not alt or alt["naechste"] != d:
-            w["tag"] = int(d[8:])
-        self.db.save("fixkosten", w, self.id_)
-        return None
-
-
-class FaelligDialog(Dlg):
-    """Fällige Fixkosten gesammelt bestätigen; Beträge vorher änderbar."""
-
-    def __init__(self, parent, db):
-        super().__init__(parent, "Fällige Fixkosten bestätigen", "wiederholen", "#db2777", 640)
-        self.db = db
-        self.zeilen = R.faellige(db)
-        self.aussen.addWidget(label("Angehakte Zahlungen werden als Buchung übernommen. Den Betrag kannst du vorher ändern.", "hint", True))
-        t = self.t = QTableWidget(len(self.zeilen), 4)
-        t.setHorizontalHeaderLabels(["Datum", "Name", "Betrag", "Was tun?"])
-        t.verticalHeader().hide()
-        t.verticalHeader().setDefaultSectionSize(40)
-        t.setShowGrid(False)
-        t.setSelectionMode(QTableWidget.NoSelection)
-        t.setMinimumHeight(min(420, 60 + 40 * len(self.zeilen)))
-        self.felder = []
-        for i, (f, d) in enumerate(self.zeilen):
-            it = QTableWidgetItem(datum(d))
-            it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
-            it.setCheckState(Qt.Checked)
-            t.setItem(i, 0, it)
-            n = QTableWidgetItem(icons.icon(*ART_SYMBOL[f["art"]], 16), f["name"])
-            n.setFlags(Qt.ItemIsEnabled)
-            t.setItem(i, 1, n)
-            g, c = GeldFeld(f["betrag"]), QComboBox()
-            c.addItems(["Buchen", "Auslassen"])
-            t.setCellWidget(i, 2, g)
-            t.setCellWidget(i, 3, c)
-            self.felder.append((g, c))
-        t.setColumnWidth(0, 130)
-        t.setColumnWidth(2, 120)
-        t.setColumnWidth(3, 120)
-        t.horizontalHeader().setSectionResizeMode(1, t.horizontalHeader().ResizeMode.Stretch)
-        self.aussen.addWidget(t)
-        self.fertig("Übernehmen")
-
-    def speichern(self):
-        offen = set()                   # nicht Angehaktes bleibt fällig – spätere Termine desselben Eintrags dann auch
-        plan = []
-        for i, (f, d) in enumerate(self.zeilen):
-            g, c = self.felder[i]
-            if self.t.item(i, 0).checkState() != Qt.Checked:
-                offen.add(f["id"])
-                continue
-            if f["id"] in offen:
-                return f"„{f['name']}“: Bitte zuerst den älteren Termin bestätigen oder auslassen."
-            if c.currentIndex() == 0 and not g.cent():
-                return f"„{f['name']}“: Der Betrag fehlt."
-            plan.append((f, d, g.cent(), c.currentIndex()))
-        for f, d, b, aus in plan:
-            R.fix_ueberspringen(self.db, f, d) if aus else R.fix_buchen(self.db, f, d, b)
-        return None
-
-
 class FahrzeugDialog(Dlg):
     def __init__(self, parent, db, id_=None):
         r = db.one("SELECT * FROM fahrzeuge WHERE id=?", (id_,)) if id_ else None
@@ -496,6 +448,11 @@ class FahrzeugDialog(Dlg):
         self.einheit.addItem("Betriebsstunden", "h")
         self.einheit.setCurrentIndex(max(0, self.einheit.findData(g("einheit"))))
         self.tank = ZahlFeld(g("tank"), "Liter, für die Reichweite")
+        self.sorte = QComboBox()
+        for k, t in (("diesel", "Diesel"), ("super95", "Super 95"), ("andere", "Andere / keine")):
+            self.sorte.addItem(t, k)
+        self.sorte.setCurrentIndex(max(0, self.sorte.findData(g("sorte") or "diesel")))
+        self.sorte.setToolTip("Für den Vergleich mit den Spritpreisen")
         self.felder = QPlainTextEdit("\n".join(f"{k}: {v}" for k, v in json.loads(g("felder") or "[]")))
         self.felder.setPlaceholderText("Je Zeile ein Eintrag, z. B.\nÖlsorte: 5W-30\nReifen: 225/45 R17")
         self.felder.setFixedHeight(92)
@@ -503,7 +460,7 @@ class FahrzeugDialog(Dlg):
         self.archiv = QCheckBox("Verkauft / nicht mehr anzeigen (Daten bleiben erhalten)")
         self.archiv.setChecked(bool(g("archiv")))
         for t, w in (("Name", self.name), ("Art", self.art), ("Symbol", self.sym), ("Kennzeichen", self.kz), ("Zählt", self.einheit),
-                     ("Tankvolumen", self.tank), ("Eigene Felder", self.felder), ("Notiz", self.notiz), ("", self.archiv)):
+                     ("Tankt", self.sorte), ("Tankvolumen", self.tank), ("Eigene Felder", self.felder), ("Notiz", self.notiz), ("", self.archiv)):
             self.form.addRow(t, w)
         self.fertig()
 
@@ -522,7 +479,7 @@ class FahrzeugDialog(Dlg):
         f = [[t.strip() for t in z.split(":", 1)] if ":" in z else [z.strip(), ""] for z in self.felder.toPlainText().splitlines() if z.strip()]
         self.id_ = self.db.save("fahrzeuge", dict(
             name=n, art=self.art.currentText().strip() or None, symbol=self.sym.symbol, farbe=self.sym.farbe, kennzeichen=text(self.kz),
-            einheit=self.einheit.currentData(), tank=self.tank.ganz(), felder=json.dumps(f, ensure_ascii=False), notiz=text(self.notiz),
+            einheit=self.einheit.currentData(), tank=self.tank.ganz(), sorte=self.sorte.currentData(), felder=json.dumps(f, ensure_ascii=False), notiz=text(self.notiz),
             archiv=int(self.archiv.isChecked())), self.id_)
         return None
 
@@ -584,172 +541,6 @@ class KategorieDialog(Dlg):
         return None
 
 
-class KontoDialog(Dlg):
-    def __init__(self, parent, db, id_=None):
-        r = db.one("SELECT * FROM konten WHERE id=?", (id_,)) if id_ else None
-        super().__init__(parent, "Konto bearbeiten" if id_ else "Neues Konto", "bank", "#2563eb")
-        self.db, self.id_ = db, id_
-        self.name = QLineEdit(r["name"] if r else "")
-        self.name.setPlaceholderText("z. B. Girokonto, Sparkonto, Bargeld")
-        self.start = GeldFeld(r["start"] if r else 0)
-        self.start.setToolTip("Kontostand vor der ersten Buchung in Monetly")
-        self.sym = SymbolFeld(db, r["symbol"] if r else "bank", r["farbe"] if r else "#2563EB")
-        self.archiv = QCheckBox("Nicht mehr verwendet")
-        self.archiv.setChecked(bool(r and r["archiv"]))
-        for t, w in (("Name", self.name), ("Anfangsstand", self.start), ("Symbol", self.sym), ("", self.archiv)):
-            self.form.addRow(t, w)
-        self.fertig()
-
-    def speichern(self):
-        if not self.name.text().strip():
-            return "Bitte einen Namen eingeben."
-        self.db.save("konten", dict(name=self.name.text().strip(), start=self.start.cent() or 0, symbol=self.sym.symbol, farbe=self.sym.farbe,
-                                    archiv=int(self.archiv.isChecked())), self.id_)
-        return None
-
-
-class WertDialog(Dlg):
-    """Aktie/ETF (im Internet suchen, Stückzahl eingeben) oder ein Wert mit festem Betrag."""
-
-    def __init__(self, parent, db, art="aktie", id_=None):
-        r = db.one("SELECT * FROM werte WHERE id=?", (id_,)) if id_ else None
-        self.art_ = r["art"] if r else art
-        name, sym, farbe, self.stueck = WERTARTEN[self.art_]
-        super().__init__(parent, name + (" bearbeiten" if id_ else ""), sym, farbe, 580)
-        self.db, self.id_, self.r = db, id_, r
-        g = (lambda k: r[k]) if r else (lambda k: None)
-        self.kurs = {k: g(k) for k in ("kuerzel", "boerse", "kurs", "waehrung", "kurs_eur", "kurs_zeit")}
-        self.name = QLineEdit(g("name") or "")
-        if self.stueck:
-            h = QHBoxLayout()
-            self.such = QLineEdit()
-            self.such.setPlaceholderText("Name, Kürzel oder ISIN, z. B. voestalpine")
-            icons.search_icon(self.such)
-            self.b_such = knopf("Suchen", self._suchen)
-            self.b_such.setAutoDefault(False)
-            self.such.returnPressed.connect(self._suchen)
-            h.addWidget(self.such, 1)
-            h.addWidget(self.b_such)
-            self.form.addRow("Im Internet suchen", h)
-            self.treffer = QListWidget()
-            self.treffer.setFixedHeight(130)
-            self.treffer.itemClicked.connect(lambda it: self._gewaehlt(it.data(Qt.UserRole)))
-            self.form.addRow("", self.treffer)
-            self.form.setRowVisible(self.treffer, False)
-            self.info = label("", "hint", True)
-            self.form.addRow("", self.info)
-            self.menge = ZahlFeld(None, "z. B. 25 oder 3,5")
-            self.menge.setText("" if g("menge") is None else f"{g('menge'):.8f}".rstrip("0").rstrip(".").replace(".", ","))
-            self.ein = GeldFeld(g("einstand"), "freiwillig, für Gewinn/Verlust")
-            self.hand = ZahlFeld(g("kurs_eur"), "wird aus dem Internet geholt", 4 if (g("kurs_eur") or 9) < 1 else 2)
-            self.hand.textEdited.connect(self._von_hand)
-            self.menge.textChanged.connect(self._zeigen)
-            zeilen = [("Name", self.name), ("Stückzahl", self.menge), ("Insgesamt bezahlt", self.ein), ("Kurs pro Stück in €", self.hand)]
-        else:
-            self.name.setPlaceholderText("z. B. Bausparkredit" if self.art_ == "schuld" else "z. B. Kameraausrüstung, Genossenschaftsanteil")
-            self.wert = GeldFeld(g("wert"))
-            zeilen = [("Name", self.name), ("Noch offen" if self.art_ == "schuld" else "Aktueller Wert", self.wert)]
-        for t, w in zeilen:
-            self.form.addRow(t, w)
-        self.sym = SymbolFeld(db, g("symbol") or sym, g("farbe") or farbe)
-        self.form.addRow("Symbol", self.sym)
-        self.notiz = notizfeld(g("notiz"))
-        self.form.addRow("Notiz", self.notiz)
-        self.fertig()
-        if self.stueck:
-            self._zeigen()
-            self.such.setFocus()
-
-    def _von_hand(self, *_):
-        self.kurs.update(kurs=self.hand.wert(), waehrung="EUR", kurs_eur=self.hand.wert(), kurs_zeit=None)
-        self._zeigen()
-
-    def _zeigen(self, *_):
-        k, m, e = self.kurs, self.menge.wert(), self.kurs["kurs_eur"]
-        t = []
-        if k["kuerzel"]:
-            t.append(" ".join(x for x in (k["kuerzel"], k["boerse"]) if x))
-        if e is not None and k["waehrung"] not in (None, "EUR"):
-            t.append(f"{zahl(k['kurs'], 2)} {k['waehrung']}")
-        if e is not None and m:
-            t.append(f"<b>Wert jetzt: {euro(round(e * m * 100))}</b>")
-        self.info.setText(" · ".join(t))
-
-    def _suchen(self):
-        from . import kurse
-        q = self.such.text().strip()
-        if len(q) < 2:
-            return
-        self.b_such.setEnabled(False)
-        self.info.setText("Suche läuft …")
-
-        def da(liste):
-            self.b_such.setEnabled(True)
-            self.treffer.clear()
-            for x in liste:
-                it = QListWidgetItem(f"{x['name']}   ·   {x['kuerzel']}   ·   {x['boerse']}" + (f"   ·   {x['typ']}" if x["typ"] else ""))
-                it.setData(Qt.UserRole, x)
-                self.treffer.addItem(it)
-            self.form.setRowVisible(self.treffer, bool(liste))
-            self.info.setText("Den passenden Eintrag anklicken. Am besten einen mit Handel in Euro (Wien, Xetra)." if liste else
-                              "Nichts gefunden. Du kannst Name und Kurs auch von Hand eintragen.")
-        kurse.im_hintergrund(self, lambda: kurse.suchen(q), da, self._panne)
-
-    def _panne(self, text_):
-        self.b_such.setEnabled(True)
-        self.info.setText(text_ + " Du kannst den Kurs auch von Hand eintragen.")
-
-    def _gewaehlt(self, x):
-        from . import kurse
-        self.name.setText(x["name"])
-        self.info.setText("Kurs wird geladen …")
-
-        def da(k):
-            self.kurs.update(k, kuerzel=x["kuerzel"], boerse=x["boerse"])
-            self.hand.setText(zahl(k["kurs_eur"], 4 if k["kurs_eur"] < 1 else 2))
-            self._zeigen()
-        kurse.im_hintergrund(self, lambda: kurse.kurs(x["kuerzel"]), da, self._panne)
-
-    def speichern(self):
-        n = self.name.text().strip()
-        if not n:
-            return "Bitte einen Namen eingeben."
-        w = dict(name=n, art=self.art_, symbol=self.sym.symbol, farbe=self.sym.farbe, notiz=text(self.notiz))
-        if self.stueck:
-            m = self.menge.wert()
-            if m is None or m < 0:
-                return "Bitte die Stückzahl eingeben."
-            w.update(self.kurs, menge=m, einstand=self.ein.cent())
-        else:
-            if self.wert.cent() is None:
-                return "Bitte einen Betrag eingeben."
-            w["wert"] = abs(self.wert.cent())
-        self.db.save("werte", w, self.id_)
-        return None
-
-
-class NachkaufDialog(Dlg):
-    def __init__(self, parent, db, id_):
-        r = db.one("SELECT * FROM werte WHERE id=?", (id_,))
-        super().__init__(parent, f"{r['name']}: Kauf oder Verkauf", "tauschen")
-        self.db, self.id_ = db, id_
-        self.was = QComboBox()
-        self.was.addItems(["Gekauft", "Verkauft"])
-        self.menge, self.betrag = ZahlFeld(None, "Stück"), GeldFeld(None)
-        self.form.addRow("Was", self.was)
-        self.form.addRow("Stückzahl", self.menge)
-        self.form.addRow("Bezahlt", self.betrag)
-        self.was.currentIndexChanged.connect(lambda i: self.form.setRowVisible(self.betrag, i == 0))
-        self.aussen.addWidget(label("Ändert nur Stückzahl und Einstand. Die Zahlung am Konto trägst du bei Bedarf als Buchung ein.", "hint", True))
-        self.fertig()
-
-    def speichern(self):
-        m, v = self.menge.wert(), self.was.currentIndex() == 1
-        if not m or m <= 0 or (not v and self.betrag.cent() is None):
-            return "Bitte Stückzahl und Betrag eingeben."
-        return R.nachkauf(self.db, self.id_, m, self.betrag.cent() or 0, v)
-
-
 class SucheDialog(QDialog):
     """Überall suchen (Strg+K)."""
 
@@ -760,7 +551,7 @@ class SucheDialog(QDialog):
         self.resize(640, 460)
         v = QVBoxLayout(self)
         self.e = QLineEdit()
-        self.e.setPlaceholderText("Bezeichnung, Notiz, Kategorie, Fahrzeug, Service oder Betrag …")
+        self.e.setPlaceholderText("Bezeichnung, Notiz, Kategorie, Stichwort, Teilenummer oder Betrag …")
         icons.search_icon(self.e)
         self.l = QListWidget()
         v.addWidget(self.e)
@@ -774,11 +565,10 @@ class SucheDialog(QDialog):
         t = t.strip()
         if len(t) < 2:
             return
-        from .core import cent_lesen
         q = "%" + t.replace("%", "").replace("_", "") + "%"
         for r in self.db.all("""SELECT b.*, k.name kat, k.symbol, k.farbe, f.name fz FROM buchungen b LEFT JOIN kategorien k ON k.id=b.kategorie_id
-                LEFT JOIN fahrzeuge f ON f.id=b.fahrzeug_id WHERE b.text LIKE ? OR b.notiz LIKE ? OR k.name LIKE ? OR f.name LIKE ? OR ABS(b.betrag)=?
-                ORDER BY b.datum DESC LIMIT 80""", (q, q, q, q, cent_lesen(t) if t[0].isdigit() else -1)):
+                LEFT JOIN fahrzeuge f ON f.id=b.fahrzeug_id WHERE b.text LIKE ? OR b.notiz LIKE ? OR k.name LIKE ? OR f.name LIKE ? OR b.stichworte LIKE ? OR ABS(b.betrag)=?
+                ORDER BY b.datum DESC LIMIT 80""", (q, q, q, q, q, cent_lesen(t) if t[0].isdigit() else -1)):
             it = QListWidgetItem(icons.icon(r["symbol"] or ART_SYMBOL[r["art"]][0], r["farbe"] or ART_SYMBOL[r["art"]][1], 16),
                                  f"{datum(r['datum'])}   {r['text']}   {euro(r['betrag'])}" + (f"   · {r['kat']}" if r["kat"] else ""))
             it.setData(Qt.UserRole, ("buchung", r["id"]))
@@ -788,10 +578,10 @@ class SucheDialog(QDialog):
                 it = QListWidgetItem(icons.icon(sym, "#6b7280", 16), r["name"])
                 it.setData(Qt.UserRole, (ziel, r["id"]))
                 self.l.addItem(it)
-        for r in self.db.all("SELECT s.arbeit, s.fahrzeug_id, s.km, f.name FROM service s JOIN fahrzeuge f ON f.id=s.fahrzeug_id "
-                             "WHERE s.buchung_id IS NULL AND (s.arbeit LIKE ? OR s.notiz LIKE ?)", (q, q)):
-            it = QListWidgetItem(icons.icon("werkzeug", "#6b7280", 16), f"{r['name']}: {r['arbeit']} (Service)")
-            it.setData(Qt.UserRole, ("fahrzeuge", r["fahrzeug_id"]))
+        for r in self.db.all("""SELECT DISTINCT r.id, r.name, r.datum, f.name fz FROM reparaturen r JOIN fahrzeuge f ON f.id=r.fahrzeug_id LEFT JOIN teile t ON t.reparatur_id=r.id
+                WHERE r.name LIKE ? OR r.notiz LIKE ? OR t.name LIKE ? OR t.nummer LIKE ? OR t.haendler LIKE ? ORDER BY r.datum DESC LIMIT 60""", (q,) * 5):
+            it = QListWidgetItem(icons.icon("werkzeug", "#dc2626", 16), f"{datum(r['datum'])}   {r['fz']}: {r['name']}   · Reparatur/Service")
+            it.setData(Qt.UserRole, ("reparatur", r["id"]))
             self.l.addItem(it)
         if self.l.count():
             self.l.setCurrentRow(0)
@@ -802,21 +592,21 @@ class SucheDialog(QDialog):
 
 
 class ImportDialog(Dlg):
-    """Auto-Kosten-Excel übernehmen: Datei wählen → Vorschau → bestätigen."""
+    """Auto-Kosten-Excel übernehmen: Vorschau → bestätigen."""
 
-    def __init__(self, main, pfad):
+    def __init__(self, main, daten):
         super().__init__(main, "Excel importieren", "import", breite=620)
         from . import excelimport
         self.main, self.x = main, excelimport
-        self.d = excelimport.lesen(pfad)
-        d = self.d
+        self.d = d = daten
         gefunden = len(d["tanken"]) + len(d["kosten"]) + len(d["service"])
         ohne = sum(1 for k in d["kosten"] if not k["datum"])
         self.aussen.addWidget(label(
             f"<b>Gefunden:</b> {len(d['fahrzeuge'])} Fahrzeuge ({', '.join(d['fahrzeuge']) or '–'}), {len(d['tanken'])} Tankungen, "
             f"{len(d['kosten'])} Kosten und {len(d['service'])} Service-Arbeiten." if gefunden else
             "In dieser Datei wurden keine passenden Tabellen gefunden. Erkannt werden Blätter „Tanken <Fahrzeug>“ (Datum, km-Stand, Liter, "
-            "Preis/l), Kosten (Fahrzeug, Kategorie, Bezeichnung, Betrag) und Service (Fahrzeug, Arbeit, km-Stand).", umbruch=True))
+            "Preis/l), Kosten (Fahrzeug, Kategorie, Bezeichnung, Betrag), Service (Fahrzeug, Arbeit, km-Stand) und Finanz-Tabellen mit Gehalt "
+            "(Datum, Brutto, Netto) und „Fix Kosten“.", umbruch=True))
         if d["kosten"] or d["tanken"]:
             s_t, s_k = sum(t["betrag"] for t in d["tanken"]), sum(k["betrag"] for k in d["kosten"])
             self.aussen.addWidget(label(f"Sprit {euro(s_t)}, übrige Kosten {euro(s_k)}, zusammen {euro(s_t + s_k)}. Vergleiche die Summe am besten "

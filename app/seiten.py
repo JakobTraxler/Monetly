@@ -3,15 +3,17 @@ from datetime import date
 
 from PySide6.QtCore import QSize, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLineEdit, QMenu, QPushButton, QTabWidget, QWidget)
+from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLineEdit, QMenu, QPushButton, QTabWidget, QVBoxLayout, QWidget)
 
 from . import dialoge as D
-from . import icons
+from . import dialoge_geld as DG
+from . import handy, icons
 from . import rechnen as R
 from . import theme as T
-from .core import ARTEN, MONATE, RHYTHMEN, WERTARTEN, datum, euro, zahl
-from .widgets import (BLAU, DUNKEL, GRAU, GRUEN, ROT, Diagramm, Fortschritt, Kennzahl, Liste, OrdnenDialog, Seite, fragen,
-                      jahresdiagramm, karte, knopf, label, leeren, liste_aus, neu_knopf, rollflaeche, vorschau)
+from .core import ARTEN, MONATE, WERTARTEN, datum, euro, monate_dazu, zahl
+from .linien import Linien
+from .widgets import (BLAU, DUNKEL, GRAU, GRUEN, ROT, Diagramm, Fortschritt, Kennzahl, Liste, OrdnenDialog, Seite, euro_kurz,
+                      fragen, jahresdiagramm, karte, knopf, label, leeren, liste_aus, neu_knopf, rollflaeche, vorschau)
 
 VIOLETT = "#7c3aed"
 
@@ -31,7 +33,30 @@ def euro_text(c):
 
 # ---------------------------------------------------------------- Übersicht
 KACHELN = [("zahlen", "Einnahmen, Ausgaben, Gespart, Übrig"), ("todo", "Was ist noch zu tun?"), ("kategorien", "Größte Ausgaben"),
-           ("verlauf", "Verlauf im Jahr"), ("fahrzeuge", "Fahrzeuge"), ("vermoegen", "Vermögen"), ("ziele", "Sparziele")]
+           ("verlauf", "Verlauf im Jahr"), ("vermoegen", "Vermögen"), ("fahrzeuge", "Fahrzeuge"),
+           ("ziele", "Sparziele")]
+ZEIT = [("1 Monat", "1"), ("3 Monate", "3"), ("Seit Jahresbeginn", "j"), ("1 Jahr", "12"), ("Alles", "a")]
+
+
+def zeit_von(db, k):
+    """Beginn des gewählten Zeitraums; nie vor dem ersten bekannten Tag."""
+    h = date.today().isoformat()
+    b = R.beginn(db) or h
+    return max(b, {"j": h[:4] + "-01-01", "a": b}.get(k) or monate_dazu(h, -int(k)))
+
+
+def zeitwahl(config, name, fn, standard="12"):
+    c = QComboBox()
+    for t, k in ZEIT:
+        c.addItem(t, k)
+    c.setCurrentIndex(max(0, c.findData(config.get(name, standard))))
+    c.currentIndexChanged.connect(lambda _: (config.set(name, c.currentData()), fn()))
+    return c
+
+
+def veraenderung(a, b, einzahlung=None):
+    """„+120,00 € (+3,1 %)“; Prozent nur bei positivem Ausgangswert"""
+    return euro(b - a, True) + (f" ({'+' if b >= a else ''}{zahl(100 * (b - a) / a, 1)} %)" if a > 0 else "")
 
 
 class Uebersicht(Seite):
@@ -41,12 +66,17 @@ class Uebersicht(Seite):
         self.monat.setCurrentIndex(date.today().month)
         self.monat.currentIndexChanged.connect(lambda _: self.refresh())
         self.kopf.addWidget(self.monat)
+        self.kopf.addWidget(knopf("Jahresrückblick", self.rueckblick, "kalender"))
         self.kopf.addWidget(knopf("Anpassen", self.anpassen, "einstellungen"))
         self.inhalt = QWidget()
         self.g = QGridLayout(self.inhalt)
         self.g.setContentsMargins(0, 0, 8, 0)
         self.g.setSpacing(10)
         self.v.addWidget(rollflaeche(self.inhalt), 1)
+
+    def rueckblick(self):
+        from .rueckblick import RueckblickDialog
+        RueckblickDialog(self.main, self.main.jahr() or date.today().year).exec()
 
     def anpassen(self):
         n = OrdnenDialog.fragen(self, "Übersicht anpassen", KACHELN, self.an(), [k for k, _t in KACHELN])
@@ -89,7 +119,7 @@ class Uebersicht(Seite):
         for t, c, f, sub in (("Einnahmen", d["einnahmen"], GRUEN, ""),
                              ("Ausgaben", d["ausgaben"], ROT, f"davon {euro(d['einmalig'])} Anschaffungen" if d["einmalig"] else ""),
                              ("Gespart", d["gespart"], VIOLETT, f"Sparquote {zahl(d['quote'], 1)} %" if d["quote"] is not None else ""),
-                             ("Übrig", d["uebrig"], euro_text(d["uebrig"]), "Einnahmen − Ausgaben − Gespart")):
+                             ("Übrig", d["uebrig"], euro_text(d["uebrig"]), f"{euro(d['erspart'])} aus Erspartem bezahlt" if d["erspart"] else "Einnahmen − Ausgaben − Gespart")):
             k = Kennzahl(t)
             k.setzen(euro(c), f, sub or " ")
             h.addWidget(k)
@@ -98,6 +128,9 @@ class Uebersicht(Seite):
     def _todo(self, j, m):
         f, v = karte("Was ist noch zu tun?")
         h = R.hinweise(self.db)
+        n = len(handy.neue(self.main.config))
+        if n:
+            h.insert(0, (BLAU, f"{n} neue{'s Foto' if n == 1 else ' Fotos und Dokumente'} vom Handy zuordnen", ("handy", None)))
         if not h:
             v.addWidget(label("Alles erledigt.", farbe=GRUEN))
         for farbe, text, ziel in h[:7]:
@@ -124,7 +157,6 @@ class Uebersicht(Seite):
             r = [R.summen(self.db, x) for x in namen]
         reihen = [("Einnahmen", GRUEN, [x["einnahmen"] for x in r], "balken"), ("Ausgaben", ROT, [x["ausgaben"] for x in r], "balken"),
                   ("Gespart", VIOLETT, [x["gespart"] for x in r], "balken")]
-        from .widgets import euro_kurz
         jahresdiagramm(d, reihen) if j else d.setzen([str(n) for n in namen], reihen, euro_kurz)
         v.addWidget(d)
         return f
@@ -161,12 +193,20 @@ class Uebersicht(Seite):
             return None
         x = R.vermoegen(self.db)
         f, v = karte("Vermögen heute")
-        v.addWidget(label(euro(x["gesamt"]), "kpiValue"))
-        summe = max(abs(x["konten"]), x["papiere"], x["sonst"], x["schulden"], 1)
-        for t, k, c, s in (("Konten", "konten", BLAU, "bank"), ("Aktien und ETFs", "papiere", VIOLETT, "verlauf"), ("Andere Werte", "sonst", "#0f766e", "box"),
-                           ("Schulden", "schulden", ROT, "ausgaben")):
-            if x[k]:
-                v.addWidget(Fortschritt(t, euro(x[k]), x[k] / summe, c, s))
+        h = QHBoxLayout()
+        h.addWidget(label(euro(x["gesamt"]), "kpiValue"))
+        h.addStretch()
+        h.addWidget(zeitwahl(self.main.config, "zeit_uebersicht", self.refresh))
+        v.addLayout(h)
+        vl = R.verlauf(self.db, zeit_von(self.db, self.main.config.get("zeit_uebersicht", "12")))
+        a, b = vl["gesamt"][0], vl["gesamt"][-1]
+        v.addWidget(label(f"{veraenderung(a, b)} seit {datum(vl['tage'][0])}", farbe=euro_text(b - a)))
+        d = Linien(130)
+        d.setzen([dict(key="g", name="Gesamt", farbe=T.BASE, punkte=list(zip(vl["tage"], vl["gesamt"])), breit=True, flaeche=True)], euro_kurz)
+        d.linie_geklickt.connect(lambda *_: self.main.go("vermoegen"))
+        v.addWidget(d)
+        teile = [f"{t} {euro(x[k])}" for t, k in (("Konten", "konten"), ("Wertpapiere", "papiere"), ("Andere Werte", "sonst"), ("Schulden", "schulden")) if x[k]]
+        v.addWidget(label(" · ".join(teile), "hint", True))
         v.addStretch()
         return f
 
@@ -206,24 +246,24 @@ class Buchungen(Seite):
         self.v.addLayout(h)
         h = QHBoxLayout()
         self.monat = monatswahl()
-        self.kat, self.fz = QComboBox(), QComboBox()
+        self.kat, self.fz, self.stich = QComboBox(), QComboBox(), QComboBox()
         self.such = QLineEdit()
         self.such.setPlaceholderText("Suchen …")
         icons.search_icon(self.such)
-        for w, s in ((self.monat, 1), (self.kat, 2), (self.fz, 1), (self.such, 2)):
+        for w, s in ((self.monat, 1), (self.kat, 2), (self.fz, 1), (self.stich, 1), (self.such, 2)):
             h.addWidget(w, s)
         self.v.addLayout(h)
         self.l = Liste(main.config, "buchungen", [("datum", "Datum", 105), ("text", "Bezeichnung", 260), ("kat", "Kategorie", 190), ("fz", "Fahrzeug", 110),
                                                   ("konto", "Konto", 120), ("betrag", "Betrag", 110), ("anteil", "Mein Anteil", 100), ("art", "Art", 100),
-                                                  ("km", "km-Stand", 90), ("notiz", "Notiz", 180), ("belege", "Belege", 70)],
-                       self.menue, versteckt=("konto", "anteil", "art", "km", "notiz"))
+                                                  ("km", "km-Stand", 90), ("stich", "Stichwörter", 140), ("notiz", "Notiz", 180), ("belege", "Belege", 70)],
+                       self.menue, versteckt=("konto", "anteil", "art", "km", "stich", "notiz"))
         self.l.sortiere("datum")
         self.l.geoeffnet.connect(main.buchung_oeffnen)
         self.v.addWidget(self.l, 1)
         self.summe = label("", "sumLabel")
         self.summe.setAlignment(Qt.AlignRight)
         self.v.addWidget(self.summe)
-        for c in (self.monat, self.kat, self.fz):
+        for c in (self.monat, self.kat, self.fz, self.stich):
             c.currentIndexChanged.connect(lambda _: self._liste())
         self.such.textChanged.connect(lambda _: self._liste())
 
@@ -242,6 +282,15 @@ class Buchungen(Seite):
             c.setCurrentIndex(max(0, c.findData(wert)))
             c.blockSignals(False)
         self.fz.setVisible(self.fz.count() > 1)
+        wert = self.stich.currentData()
+        self.stich.blockSignals(True)
+        self.stich.clear()
+        self.stich.addItem("Alle Stichwörter", None)
+        for x in D.alle_stichworte(self.db):
+            self.stich.addItem(x, x)
+        self.stich.setCurrentIndex(max(0, self.stich.findData(wert)))
+        self.stich.blockSignals(False)
+        self.stich.setVisible(self.stich.count() > 1)
         self._liste()
 
     def _liste(self):
@@ -261,14 +310,17 @@ class Buchungen(Seite):
             if c.currentData():
                 wo.append(f"b.{sp}=?")
                 a.append(c.currentData())
+        if self.stich.currentData():
+            wo.append("', ' || b.stichworte || ',' LIKE ?")
+            a.append(f"%, {self.stich.currentData()},%")
         t = self.such.text().strip()
         if t:
-            wo.append("(b.text LIKE ? OR b.notiz LIKE ? OR k.name LIKE ?)")
-            a += [f"%{t}%"] * 3
-        rows = self.db.all(f"""SELECT b.*, k.name kat, k.symbol, k.farbe, f.name fz, f.einheit, o.name konto, z.name zielkonto, s.name sparziel,
+            wo.append("(b.text LIKE ? OR b.notiz LIKE ? OR k.name LIKE ? OR b.stichworte LIKE ?)")
+            a += [f"%{t}%"] * 4
+        rows = self.db.all(f"""SELECT b.*, k.name kat, k.symbol, k.farbe, f.name fz, f.einheit, o.name konto, z.name zielkonto, s.name sparziel, g.name gruppe, w.name papier,
             (SELECT COUNT(*) FROM dateien d WHERE d.buchung_id=b.id) belege FROM buchungen b LEFT JOIN kategorien k ON k.id=b.kategorie_id
             LEFT JOIN fahrzeuge f ON f.id=b.fahrzeug_id LEFT JOIN konten o ON o.id=b.konto_id LEFT JOIN konten z ON z.id=b.ziel_konto_id
-            LEFT JOIN sparziele s ON s.id=b.sparziel_id WHERE {' AND '.join(wo)}""", a)
+            LEFT JOIN sparziele s ON s.id=b.sparziel_id LEFT JOIN gruppen g ON g.id=b.gruppe_id LEFT JOIN werte w ON w.id=b.wert_id WHERE {' AND '.join(wo)}""", a)
         out, sm = [], dict.fromkeys(ARTEN, 0)
         for r in rows:
             mein = r["anteil"] if r["anteil"] is not None else r["betrag"]
@@ -277,8 +329,8 @@ class Buchungen(Seite):
             sym, farb = (r["symbol"], r["farbe"]) if r["kat"] else D.ART_SYMBOL[r["art"]]
             konto = " → ".join(x for x in (r["konto"], r["zielkonto"]) if x)
             out.append((r["id"], dict(
-                datum=(datum(r["datum"]), r["datum"] or ""), text=r["text"], fz=r["fz"], konto=konto, notiz=r["notiz"], art=ARTEN[r["art"]],
-                kat=(r["kat"] or r["sparziel"] or (ARTEN[r["art"]] if r["art"] in ("sparen", "umbuchung") else "ohne Kategorie"),
+                datum=(datum(r["datum"]), r["datum"] or ""), text=r["text"], fz=r["fz"] or r["gruppe"], konto=konto, stich=r["stichworte"], notiz=r["notiz"], art=ARTEN[r["art"]],
+                kat=(r["kat"] or r["sparziel"] or r["papier"] or (ARTEN[r["art"]] if r["art"] in ("sparen", "umbuchung") else "ohne Kategorie"),
                      (r["kat"] or "").lower(), farb, sym),
                 betrag=(euro(c, r["art"] == "einnahme") if r["art"] != "umbuchung" else euro(r["betrag"]), c, self.FARBE[r["art"]]),
                 anteil=(euro(mein), mein), km=(f"{zahl(r['km'])} {r['einheit'] or ''}" if r["km"] is not None else "", r["km"] or 0),
@@ -297,25 +349,161 @@ class Buchungen(Seite):
         self.main.buchung_menue(m, ids)
 
 
+# ---------------------------------------------------------------- Bausteine für Bereiche mit Reitern
+class MitReitern(Seite):
+    """Bereich mit Reitern. reiter(name) liefert das Layout eines neuen Reiters."""
+
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.t = QTabWidget()
+
+    def reiter(self, name):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 12, 0, 0)
+        v.setSpacing(10)
+        self.t.addTab(w, name.replace("&", "&&"))
+        return v
+
+
+def kennzahlen(v, namen):
+    h, k = QHBoxLayout(), [Kennzahl(n) for n in namen]
+    for x in k:
+        h.addWidget(x)
+    v.addLayout(h)
+    return k
+
+
+def regelmaessig(db):
+    """Summen pro Monat: dict(ausgabe, sparen, einnahme); nur eigener Anteil, nur Laufendes"""
+    s = dict(ausgabe=0, sparen=0, einnahme=0)
+    for x in db.all("SELECT * FROM fixkosten"):
+        if R.fix_aktiv(x):
+            s[x["art"]] += R.pro_monat(x)
+    return s
+
+
+class FixListe(Liste):
+    """Liste regelmäßiger Einträge einer Art, mit Menü zum Ändern, Pausieren und Löschen."""
+
+    def __init__(self, seite, art):
+        self.seite, self.main, self.db, self.art = seite, seite.main, seite.db, art
+        zweit = {"ausgabe": ("kat", "Kategorie", 180), "sparen": ("kat", "Wohin", 210), "einnahme": ("kat", "Kategorie", 180)}[art]
+        sp = [("name", "Name", 220), zweit, ("betrag", "Betrag", 100), ("wie", "Wie oft", 125), ("monat", "Mein Teil pro Monat" if art == "ausgabe" else "Pro Monat", 150),
+              ("naechste", "Nächstes Mal", 115), ("konto", "Konto", 120)]
+        if art == "ausgabe":
+            sp += [("mit", "Zahlt mit", 150), ("fz", "Fahrzeug", 110), ("preis", "Preisänderung", 200)]
+        sp += [("ende", "Endet", 100), ("notiz", "Notiz", 180)]
+        super().__init__(seite.main.config, {"ausgabe": "fixkosten", "sparen": "sparraten", "einnahme": "einkommen_fix"}[art], sp, self._menue,
+                         versteckt=("ende", "notiz") + (("konto",) if art == "ausgabe" else ()))
+        self.sortiere("naechste", False)
+        self.geoeffnet.connect(lambda i: self.main.dialog(DG.FixDialog(self.seite, self.db, i)))
+
+    def laden(self):
+        out, heute = [], date.today().isoformat()
+        for x in self.db.all("""SELECT x.*, k.name kat, k.symbol, k.farbe, f.name fz, g.name gruppe, o.name konto, z.name zk, z.symbol zks, z.farbe zkf, s.name zs, s.symbol zss,
+                s.farbe zsf, w.name zw, w.symbol zws, w.farbe zwf, (SELECT GROUP_CONCAT(p.name, ', ') FROM fix_mitzahler m JOIN personen p ON p.id=m.person_id WHERE m.fixkosten_id=x.id) mit
+                FROM fixkosten x LEFT JOIN kategorien k ON k.id=x.kategorie_id LEFT JOIN fahrzeuge f ON f.id=x.fahrzeug_id LEFT JOIN gruppen g ON g.id=x.gruppe_id
+                LEFT JOIN konten o ON o.id=x.konto_id LEFT JOIN konten z ON z.id=x.ziel_konto_id LEFT JOIN sparziele s ON s.id=x.sparziel_id LEFT JOIN werte w ON w.id=x.wert_id
+                WHERE x.art=?""", (self.art,)):
+            pm, an = R.pro_monat(x), R.fix_aktiv(x)
+            if self.art == "sparen":
+                n, sym, farb = next(((x[a], x[b], x[c]) for a, b, c in (("zw", "zws", "zwf"), ("zs", "zss", "zsf"), ("zk", "zks", "zkf")) if x[a]), ("noch kein Ziel gewählt", "ziel", GRAU))
+            else:
+                n, sym, farb = x["kat"] or "ohne Kategorie", x["symbol"] or "tag", x["farbe"]
+            v = R.preisverlauf(self.db, x["id"])
+            letzte = v[-1] if len(v) > 1 else None
+            stand = "" if an else "  (pausiert)" if x["pause"] else "  (beendet)"
+            out.append((x["id"], dict(
+                name=(x["name"] + stand, x["name"].lower(), None if an else GRAU), kat=(n, n.lower(), farb, sym or "tag"), betrag=(euro(x["betrag"]), x["betrag"]),
+                wie=(R.rhythmus_text(x["rhythmus"], x["einheit"]), -R.mal_im_jahr(x)), monat=(euro(pm), pm), konto=x["konto"], mit=x["mit"], fz=x["fz"] or x["gruppe"],
+                preis=(f"{euro(letzte[2], True)} seit {MONATE[int(letzte[0][5:7]) - 1]} {letzte[0][:4]}", letzte[2], ROT if letzte[2] > 0 else GRUEN) if letzte else ("", 0),
+                ende=(datum(x["ende"], ""), x["ende"] or ""), notiz=x["notiz"],
+                naechste=((datum(x["naechste"]) if an else "") + (" ⟳" if x["auto"] and an else ""), x["naechste"], ROT if an and x["naechste"] <= heute else None))))
+        self.fuellen(out)
+
+    def _menue(self, m, ids):
+        if len(ids) == 1:
+            m.addAction("Bearbeiten …", lambda: self.geoeffnet.emit(ids[0]))
+        p = [self.db.wert("SELECT pause FROM fixkosten WHERE id=?", (i,)) for i in ids]
+        m.addAction("Weiterlaufen lassen" if all(p) else "Pausieren", lambda: self._pause(ids, not all(p)))
+        m.addAction("Löschen …", lambda: self._weg(ids))
+
+    def _pause(self, ids, an):
+        with self.db.con:
+            for i in ids:
+                w = dict(pause=int(an))
+                f = self.db.one("SELECT * FROM fixkosten WHERE id=?", (i,))
+                if not an:                      # Termine aus der Pause nicht nachträglich fällig stellen
+                    d = f["naechste"]
+                    while d < date.today().isoformat():
+                        d = R.naechster_termin(f, d)
+                    w["naechste"] = d
+                self.db._save("fixkosten", w, i)
+        self.main.geaendert()
+
+    def _weg(self, ids):
+        if fragen(self, "Löschen", f"{len(ids)} Eintrag/Einträge löschen?\n\nBereits gebuchte Zahlungen bleiben erhalten. Soll nur nichts mehr kommen, kannst du "
+                  "stattdessen pausieren oder ein Ende eintragen."):
+            self.db.run(f"DELETE FROM fixkosten WHERE id IN ({','.join('?' * len(ids))})", ids)
+            self.main.geaendert()
+
+
+def faellig_knopf(seite, art):
+    b = knopf("", lambda: seite.main.go(("faellig", None)), "haken")
+
+    def zeigen():
+        n = len(R.faellige(seite.db))
+        b.setText(f" {n} fällige bestätigen" if n else " Nichts fällig")
+        b.setEnabled(bool(n))
+    return b, zeigen
+
+
 # ---------------------------------------------------------------- Einkommen
-class Einkommen(Seite):
+class Einkommen(MitReitern):
     def __init__(self, main):
         super().__init__(main, "einkommen", "Einkommen", "Wie sich Gehalt und andere Einnahmen entwickeln.")
-        self.kopf.addWidget(neu_knopf([("Einnahme", "einnahmen", lambda: main.neue_buchung("einnahme"))]))
-        h = QHBoxLayout()
-        self.k = [Kennzahl("Einnahmen"), Kennzahl("Ø pro Monat"), Kennzahl("Zum Vorjahr"), Kennzahl("Letztes Gehalt")]
-        for x in self.k:
-            h.addWidget(x)
-        self.v.addLayout(h)
-        f, v = karte("Im Vergleich")
-        self.d = Diagramm(240)
-        v.addWidget(self.d)
-        self.v.addWidget(f)
-        self.l = Liste(main.config, "einkommen", [("datum", "Datum", 110), ("text", "Bezeichnung", 260), ("kat", "Kategorie", 200), ("betrag", "Betrag", 130),
-                                                  ("vor", "Zum vorigen Mal", 150)], main.buchung_menue)
+        self.kopf.addWidget(neu_knopf([("Einnahme", "einnahmen", lambda: main.neue_buchung("einnahme")),
+                                       ("Regelmäßiges Einkommen", "wiederholen", lambda: main.dialog(DG.FixDialog(self, self.db, art="einnahme"))),
+                                       ("Grundgehalt ab Datum", "gehalt", lambda: main.dialog(DG.GrundgehaltDialog(self, self.db)))]))
+        self.v.addWidget(self.t, 1)
+        v = self.reiter("Entwicklung")
+        self.k = kennzahlen(v, ("Einnahmen", "Ø pro Monat", "Zum Vorjahr", "Letztes Gehalt", "Abzüge"))
+        f, w = karte("Im Vergleich")
+        self.d = Diagramm(230)
+        w.addWidget(self.d)
+        v.addWidget(f)
+        self.l = Liste(main.config, "einkommen", [("datum", "Datum", 110), ("text", "Bezeichnung", 230), ("kat", "Kategorie", 180), ("brutto", "Brutto", 110),
+                                                  ("betrag", "Netto", 110), ("abzug", "Abzüge", 90), ("vor", "Zum vorigen Gehalt", 150), ("notiz", "Notiz", 180)],
+                       main.buchung_menue, versteckt=("notiz",))
         self.l.sortiere("datum")
         self.l.geoeffnet.connect(main.buchung_oeffnen)
-        self.v.addWidget(self.l, 1)
+        v.addWidget(self.l, 1)
+        v = self.reiter("Regelmäßig")
+        v.addWidget(label("Dein laufendes Gehalt und andere fixe Einnahmen. Daraus rechnet Monetly, was nach Fixkosten und Sparraten bleibt.", "hint", True))
+        self.fix = FixListe(self, "einnahme")
+        v.addWidget(self.fix, 1)
+        v = self.reiter("Grundgehalt")
+        f, w = karte("Brutto und Netto pro Monat")
+        self.g = Linien(220)
+        w.addWidget(self.g)
+        v.addWidget(f)
+        self.lg = Liste(main.config, "grundgehalt", [("ab", "Gilt ab", 120), ("brutto", "Brutto", 130), ("netto", "Netto", 130), ("plus", "Erhöhung brutto", 190), ("notiz", "Notiz", 300)],
+                        self._gmenue, dehnen="notiz")
+        self.lg.sortiere("ab")
+        self.lg.geoeffnet.connect(lambda i: main.dialog(DG.GrundgehaltDialog(self, self.db, self.ab[i])))
+        v.addWidget(self.lg, 1)
+
+    def _gmenue(self, m, ids):
+        if len(ids) == 1:
+            m.addAction("Bearbeiten …", lambda: self.lg.geoeffnet.emit(ids[0]))
+        m.addAction("Löschen …", lambda: self._gweg(ids))
+
+    def _gweg(self, ids):
+        if fragen(self, "Löschen", f"{len(ids)} Eintrag/Einträge löschen?"):
+            for i in ids:
+                self.db.run("DELETE FROM grundgehalt WHERE ab=?", (self.ab[i],))
+            self.main.geaendert()
 
     def refresh(self):
         j = self.main.jahr() or date.today().year
@@ -330,17 +518,24 @@ class Einkommen(Seite):
                          f"Jänner bis {MONATE[bis - 1]}" if p is not None else f"keine Daten aus {j - 1}")
         r = self.db.all("""SELECT b.*, k.name kat, k.symbol, k.farbe FROM buchungen b LEFT JOIN kategorien k ON k.id=b.kategorie_id
             WHERE b.art='einnahme' ORDER BY b.datum, b.id""")
-        letzte, out, gehalt = {}, [], None
+        letztes, out, gehalt, sb, sn, extra = None, [], None, 0, 0, [0] * 12
         for x in r:
-            v = letzte.get(x["kategorie_id"])
-            letzte[x["kategorie_id"]] = x["betrag"]
-            if x["kat"] == "Gehalt":
-                gehalt = (x, v)
+            normal = x["kat"] == "Gehalt" and not x["sonder"]
+            v = letztes if normal else None
+            if normal:
+                gehalt, letztes = (x, v), x["betrag"]
+            if (x["datum"] or "").startswith(str(j)):
+                if x["brutto"]:
+                    sb, sn = sb + x["brutto"], sn + x["betrag"]
+                if x["sonder"]:
+                    extra[int(x["datum"][5:7]) - 1] += x["betrag"]
             if self.main.jahr() and not (x["datum"] or "").startswith(str(j)):
                 continue
-            diff = x["betrag"] - v if v is not None and x["kat"] == "Gehalt" else None
-            out.append((x["id"], dict(datum=(datum(x["datum"]), x["datum"] or ""), text=x["text"], betrag=(euro(x["betrag"]), x["betrag"], GRUEN),
-                                      kat=(x["kat"] or "ohne Kategorie", (x["kat"] or "").lower(), x["farbe"], x["symbol"] or "geld"),
+            diff = x["betrag"] - v if v is not None else None
+            ab = 100 * (x["brutto"] - x["betrag"]) / x["brutto"] if x["brutto"] else None
+            out.append((x["id"], dict(datum=(datum(x["datum"]), x["datum"] or ""), text=x["text"] + ("  (Sonderzahlung)" if x["sonder"] else ""), betrag=(euro(x["betrag"]), x["betrag"], GRUEN),
+                                      kat=(x["kat"] or "ohne Kategorie", (x["kat"] or "").lower(), x["farbe"], x["symbol"] or "geld"), notiz=x["notiz"],
+                                      brutto=(euro(x["brutto"]) if x["brutto"] else "", x["brutto"] or 0), abzug=(f"{zahl(ab, 1)} %" if ab is not None else "", ab or 0),
                                       vor=(euro(diff, True) if diff else "", diff or 0, euro_text(diff or 0)))))
         self.l.fuellen(out)
         if gehalt:
@@ -348,160 +543,313 @@ class Einkommen(Seite):
             self.k[3].setzen(euro(x["betrag"]), sub=f"{euro(x['betrag'] - v, True)} zum vorigen" if v is not None and v != x["betrag"] else datum(x["datum"]))
         else:
             self.k[3].setzen("–")
-        reihen = [(str(j), GRUEN, a, "balken")]
+        self.k[4].setzen(f"{zahl(100 * (sb - sn) / sb, 1)} %" if sb else "–", sub=f"{euro(sb - sn)} von {euro(sb)} brutto" if sb else "Brutto ist freiwillig", titel=f"Abzüge {j}")
+        reihen = [(str(j), GRUEN, a, "balken")] + ([("davon Sonderzahlungen", "#86c79b", extra, "balken")] if any(extra) else [])
         if any(b):
             reihen.insert(0, (str(j - 1), "#9ca3af", b, "balken"))
         jahresdiagramm(self.d, reihen)
+        self.fix.laden()
+        g = self.db.all("SELECT * FROM grundgehalt ORDER BY ab")
+        self.ab, out, vor, linien = {}, [], None, {"brutto": [], "netto": []}
+        for i, x in enumerate(g, 1):
+            self.ab[i] = x["ab"]
+            d = x["brutto"] - vor if x["brutto"] and vor else None
+            out.append((i, dict(ab=(datum(x["ab"]), x["ab"]), brutto=(euro(x["brutto"]) if x["brutto"] else "–", x["brutto"] or 0), netto=(euro(x["netto"]) if x["netto"] else "–", x["netto"] or 0),
+                                plus=(f"{euro(d, True)} ({zahl(100 * d / vor, 1)} %)" if d else "", d or 0, euro_text(d or 0)), notiz=x["notiz"])))
+            for k in linien:                    # Treppe: der alte Wert gilt bis zum Tag davor
+                if x[k]:
+                    if linien[k]:
+                        linien[k].append((x["ab"], linien[k][-1][1]))
+                    linien[k].append((x["ab"], x[k]))
+            vor = x["brutto"] or vor
+        self.lg.fuellen(out)
+        h = date.today().isoformat()
+        for k in linien.values():
+            if k and k[-1][0] < h:
+                k.append((h, k[-1][1]))
+        self.g.setzen([dict(key="b", name="Brutto", farbe="#9ca3af", punkte=linien["brutto"], breit=True), dict(key="n", name="Netto", farbe=GRUEN, punkte=linien["netto"], breit=True)],
+                      euro_kurz, leer="Trage dein Grundgehalt mit Datum ein (+ Neu), dann siehst du hier die Entwicklung.")
 
 
 # ---------------------------------------------------------------- Fixkosten
-class Fixkosten(Seite):
+class Fixkosten(MitReitern):
     def __init__(self, main):
-        super().__init__(main, "fixkosten", "Fixkosten", "Alles, was regelmäßig kommt und geht. Fällige Zahlungen bestätigst du gesammelt.")
-        self.b_faellig = knopf("Fällige bestätigen", self.faellig, "haken")
+        super().__init__(main, "fixkosten", "Fixkosten", "Alles, was regelmäßig abgeht. Fällige Zahlungen bestätigst du gesammelt.")
+        self.b_faellig, self._faellig = faellig_knopf(self, "ausgabe")
         self.kopf.addWidget(self.b_faellig)
-        self.kopf.addWidget(neu_knopf([("Fixkosten", "wiederholen", lambda: main.dialog(D.FixDialog(self, self.db)))]))
+        self.kopf.addWidget(neu_knopf([("Fixkosten", "wiederholen", lambda: main.dialog(DG.FixDialog(self, self.db)))]))
+        self.v.addWidget(self.t, 1)
+        v = self.reiter("Fixkosten")
+        self.k = kennzahlen(v, ("Pro Monat", "Pro Jahr", "Bleibt nach Fixkosten"))
+        self.bleibt = label("", "infoText", True)
+        v.addWidget(self.bleibt)
+        self.l = FixListe(self, "ausgabe")
+        v.addWidget(self.l, 1)
+        v = self.reiter("Mitzahler")
+        v.addWidget(label("Wer bei deinen Kosten mitzahlt und was noch offen ist. Eintragen kannst du das bei jedem Fixposten und bei jeder Ausgabe unter „Wer zahlt mit?“.", "hint", True))
+        self.lp = Liste(main.config, "mitzahler", [("name", "Name", 220), ("monat", "Pro Monat", 120), ("offen", "Offen", 130), ("seit", "Seit", 130), ("gezahlt", "Bisher bezahlt", 140),
+                                                   ("wofuer", "Wofür", 300)], self._pmenue, dehnen="wofuer")
+        self.lp.sortiere("offen")
+        self.lp.geoeffnet.connect(lambda i: main.dialog(DG.ZahlungDialog(self, self.db, i)))
+        v.addWidget(self.lp, 1)
         h = QHBoxLayout()
-        self.k = [Kennzahl("Ausgaben pro Monat"), Kennzahl("Ausgaben pro Jahr"), Kennzahl("Sparraten pro Monat"), Kennzahl("Bleibt nach Fixkosten")]
-        for x in self.k:
-            h.addWidget(x)
-        self.v.addLayout(h)
-        self.l = Liste(main.config, "fixkosten", [("name", "Name", 230), ("kat", "Kategorie", 180), ("betrag", "Betrag", 110), ("wie", "Wie oft", 120),
-                                                  ("monat", "Pro Monat", 110), ("naechste", "Nächste Zahlung", 130), ("fz", "Fahrzeug", 110), ("ende", "Endet", 100),
-                                                  ("notiz", "Notiz", 180)], self.menue, versteckt=("ende", "notiz"))
-        self.l.sortiere("naechste", False)
-        self.l.geoeffnet.connect(lambda i: main.dialog(D.FixDialog(self, self.db, i)))
-        self.v.addWidget(self.l, 1)
-
-    def faellig(self):
-        if R.faellige(self.db):
-            self.main.dialog(D.FaelligDialog(self, self.db))
+        self.b_zahl = knopf("Zahlung eintragen …", lambda: self.lp.auswahl() and self.lp.geoeffnet.emit(self.lp.auswahl()[0]), "einnahmen")
+        h.addWidget(self.b_zahl)
+        h.addStretch()
+        v.addLayout(h)
+        self.lp.itemSelectionChanged.connect(lambda: self.b_zahl.setEnabled(len(self.lp.auswahl()) == 1))
+        v = self.reiter("Kontenplan")
+        v.addWidget(label("So viel muss pro Monat im Schnitt auf jedem Konto liegen, damit alles gedeckt ist (volle Beträge, samt Sparraten).", "hint", True))
+        w = QWidget()
+        self.g = QGridLayout(w)
+        self.g.setContentsMargins(0, 0, 8, 0)
+        self.g.setSpacing(10)
+        v.addWidget(rollflaeche(w), 1)
 
     def refresh(self):
-        n = len(R.faellige(self.db))
-        self.b_faellig.setText(f"{n} fällige bestätigen" if n else "Nichts fällig")
-        self.b_faellig.setEnabled(bool(n))
-        r = self.db.all("""SELECT x.*, k.name kat, k.symbol, k.farbe, f.name fz, s.name ziel FROM fixkosten x LEFT JOIN kategorien k ON k.id=x.kategorie_id
-            LEFT JOIN fahrzeuge f ON f.id=x.fahrzeug_id LEFT JOIN sparziele s ON s.id=x.sparziel_id""")
-        sm, out, heute = {"ausgabe": 0, "einnahme": 0, "sparen": 0}, [], date.today().isoformat()
-        rh = dict(RHYTHMEN)
-        for x in r:
-            pm, aktiv = R.pro_monat(x), R.fix_aktiv(x)
-            if aktiv:
-                sm[x["art"]] += pm
-            sym, farb = (x["symbol"], x["farbe"]) if x["kat"] else D.ART_SYMBOL[x["art"]]
-            fa = GRUEN if x["art"] == "einnahme" else VIOLETT if x["art"] == "sparen" else None
-            out.append((x["id"], dict(
-                name=(x["name"] + ("" if aktiv else "  (beendet)"), x["name"].lower(), None if aktiv else GRAU),
-                kat=(x["kat"] or x["ziel"] or {"sparen": "Sparrate"}.get(x["art"], "ohne Kategorie"), (x["kat"] or "").lower(), farb, sym),
-                betrag=(euro(x["betrag"]), x["betrag"], fa), wie=(rh.get(x["rhythmus"], f"alle {x['rhythmus']} Monate"), str(x["rhythmus"]).zfill(3)),
-                monat=(euro(pm), pm, fa), fz=x["fz"], ende=(datum(x["ende"], ""), x["ende"] or ""), notiz=x["notiz"],
-                naechste=(datum(x["naechste"]) if aktiv else "", x["naechste"], ROT if aktiv and x["naechste"] <= heute else None))))
-        self.l.fuellen(out)
-        self.k[0].setzen(euro(sm["ausgabe"]), ROT, "jährliche Zahlungen anteilig")
-        self.k[1].setzen(euro(sm["ausgabe"] * 12), ROT)
-        self.k[2].setzen(euro(sm["sparen"]), VIOLETT)
-        rest = sm["einnahme"] - sm["ausgabe"] - sm["sparen"]
-        self.k[3].setzen(euro(rest) if sm["einnahme"] else "–", euro_text(rest) if sm["einnahme"] else DUNKEL,
-                         "pro Monat" if sm["einnahme"] else "Gehalt als Einnahme anlegen")
+        self._faellig()
+        self.l.laden()
+        s = regelmaessig(self.db)
+        self.k[0].setzen(euro(s["ausgabe"]), ROT, "dein Anteil, Jahreszahlungen umgerechnet")
+        self.k[1].setzen(euro(s["ausgabe"] * 12), ROT)
+        rest = s["einnahme"] - s["ausgabe"]
+        self.k[2].setzen(euro(rest) if s["einnahme"] else "–", euro_text(rest) if s["einnahme"] else DUNKEL, "pro Monat" if s["einnahme"] else "Gehalt unter Einkommen → Regelmäßig anlegen")
+        self.bleibt.setText(f"Nach Fixkosten und Sparraten ({euro(s['sparen'])}) bleiben <b>{euro(rest - s['sparen'])}</b> pro Monat.")
+        self.bleibt.setVisible(bool(s["einnahme"] and s["sparen"]))
+        out = []
+        for p in R.personen_stand(self.db):
+            wf = [r["name"] for r in self.db.all("SELECT f.name FROM fix_mitzahler m JOIN fixkosten f ON f.id=m.fixkosten_id WHERE m.person_id=?", (p["id"],))]
+            o = p["offen"]
+            out.append((p["id"], dict(name=p["name"], monat=(euro(p["monat"]) if p["monat"] else "", p["monat"]), gezahlt=(euro(p["gezahlt"]), p["gezahlt"]), wofuer=", ".join(wf),
+                                      offen=(euro(o) if o >= 0 else f"{euro(-o)} Guthaben", o, ROT if o > 0 else GRUEN), seit=(datum(p["seit"], "") if o > 0 else "", p["seit"] or ""))))
+        self.lp.fuellen(out)
+        self.b_zahl.setEnabled(len(self.lp.auswahl()) == 1)
+        leeren(self.g)
+        plan = R.kontenplan(self.db)
+        for i, (k, summe, posten) in enumerate(plan):
+            f, v = karte(k["name"] if k else "Ohne Konto", k["symbol"] if k else "bank")
+            v.addWidget(label(euro(summe), "kpiValue"))
+            for n, art, c in posten:
+                v.addWidget(Fortschritt(n + ("  (Sparrate)" if art == "sparen" else ""), euro(c), c / max(posten[0][2], 1), VIOLETT if art == "sparen" else (k["farbe"] if k else GRAU)))
+            self.g.addWidget(f, i // 2, i % 2, Qt.AlignTop)
+        if not plan:
+            self.g.addWidget(label("Noch nichts da. Wähle bei Fixkosten und Sparraten ein Konto.", "hint"), 0, 0)
+        for z in range(self.g.rowCount() + 1):
+            self.g.setRowStretch(z, 0)
+        self.g.setRowStretch(len(plan) // 2 + 1, 1)
+        self.g.setColumnStretch(0, 1)
+        self.g.setColumnStretch(1, 1)
 
-    def menue(self, m, ids):
+    def _pmenue(self, m, ids):
         if len(ids) == 1:
-            m.addAction("Bearbeiten …", lambda: self.l.geoeffnet.emit(ids[0]))
-        m.addAction("Löschen …", lambda: self._weg(ids))
+            m.addAction("Zahlung eintragen …", lambda: self.lp.geoeffnet.emit(ids[0]))
+            m.addAction("Umbenennen …", lambda: self._pname(ids[0]))
+            if not self.db.wert("SELECT (SELECT COUNT(*) FROM fix_mitzahler WHERE person_id=:p)+(SELECT COUNT(*) FROM mitzahler WHERE person_id=:p)+"
+                                "(SELECT COUNT(*) FROM zahlungen WHERE person_id=:p)", dict(p=ids[0])):
+                m.addAction("Entfernen", lambda: (self.db.run("DELETE FROM personen WHERE id=?", (ids[0],)), self.main.geaendert()))
 
-    def _weg(self, ids):
-        if fragen(self, "Fixkosten löschen", f"{len(ids)} Eintrag/Einträge löschen?\n\nBereits gebuchte Zahlungen bleiben erhalten. Soll nur "
-                  "nichts mehr kommen, trage stattdessen ein Ende ein."):
-            self.db.run(f"DELETE FROM fixkosten WHERE id IN ({','.join('?' * len(ids))})", ids)
+    def _pname(self, i):
+        d = D.Dlg(self, "Umbenennen", "stift")
+        e = QLineEdit(self.db.wert("SELECT name FROM personen WHERE id=?", (i,)))
+        d.form.addRow("Name", e)
+        d.speichern = lambda: "Bitte einen Namen eingeben." if not e.text().strip() else "Diesen Namen gibt es schon." if self.db.one(
+            "SELECT 1 FROM personen WHERE name=? COLLATE NOCASE AND id<>?", (e.text().strip(), i)) else None
+        d.fertig()
+        if d.exec():
+            self.db.save("personen", dict(name=e.text().strip()), i)
             self.main.geaendert()
 
 
 # ---------------------------------------------------------------- Vermögen
 class Vermoegen(Seite):
-    """Zeilen-ids: Werte positiv, Konten negativ."""
+    """Zeilen-ids: Werte positiv, Konten negativ. Klick auf eine Zeile oder Linie hebt sie im Diagramm hervor."""
 
     def __init__(self, main):
         super().__init__(main, "vermoegen", "Vermögen", "Konten, Aktien, ETFs und andere Werte, abzüglich Schulden.")
         self.b_kurse = knopf("Kurse aktualisieren", lambda: main.kurse_laden(True), "wiederholen")
         self.kopf.addWidget(self.b_kurse)
-        self.kopf.addWidget(neu_knopf([("Konto", "bank", lambda: main.dialog(D.KontoDialog(self, self.db)))] + [
-            (t, s, lambda a=a: main.dialog(D.WertDialog(self, self.db, a))) for a, (t, s, _f, _k) in WERTARTEN.items()]))
+        self.kopf.addWidget(neu_knopf([("Konto oder Sparkonto", "bank", lambda: main.dialog(DG.KontoDialog(self, self.db)))] + [
+            (t, s, lambda a=a: self._wert(DG.WertDialog(self, self.db, a))) for a, (t, s, _f, _k) in WERTARTEN.items()]))
+        self.k = kennzahlen(self.v, ("Gesamtvermögen", "Konten", "Wertpapiere", "Schulden"))
+        f, v = karte()
         h = QHBoxLayout()
-        self.k = [Kennzahl("Gesamtvermögen"), Kennzahl("Konten"), Kennzahl("Aktien und ETFs"), Kennzahl("Schulden")]
-        for x in self.k:
-            h.addWidget(x)
-        self.v.addLayout(h)
-        f, v = karte("Verlauf")
-        self.d = Diagramm(200)
+        self.l_titel = label("VERLAUF", "cardTitle")
+        h.addWidget(self.l_titel)
+        h.addStretch()
+        self.modus = QComboBox()
+        for t, k in (("Automatisch", None), ("in Euro", "e"), ("Kursentwicklung in %", "p")):
+            self.modus.addItem(t, k)
+        self.modus.setToolTip("Automatisch: Euro, beim Vergleich mehrerer Wertpapiere Prozent")
+        self.modus.currentIndexChanged.connect(lambda _: self._diagramm())
+        h.addWidget(self.modus)
+        self.zeit = zeitwahl(main.config, "zeit_vermoegen", self.refresh)
+        h.addWidget(self.zeit)
+        v.addLayout(h)
+        self.d = Linien(215)
+        self.d.linie_geklickt.connect(self._linie)
         v.addWidget(self.d)
+        self.info = label("", "infoText", True)
+        v.addWidget(self.info)
         self.v.addWidget(f)
-        self.l = Liste(main.config, "vermoegen", [("name", "Name", 240), ("art", "Art", 160), ("menge", "Stück", 90), ("kurs", "Kurs", 110), ("wert", "Wert", 120),
-                                                  ("gewinn", "Gewinn/Verlust", 170), ("stand", "Stand", 130), ("teil", "Anteil", 80), ("kuerzel", "Kürzel", 90),
-                                                  ("notiz", "Notiz", 160)], self.menue, versteckt=("kuerzel", "notiz"))
+        self.l = Liste(main.config, "vermoegen", [("name", "Name", 230), ("art", "Art", 150), ("menge", "Stück", 90), ("kurs", "Kurs", 100), ("wert", "Wert", 115),
+                                                  ("gewinn", "Gewinn/Verlust", 170), ("spar", "Sparrate", 130), ("stand", "Stand", 130), ("teil", "Anteil", 75), ("isin", "ISIN", 130),
+                                                  ("kuerzel", "Kürzel", 90), ("notiz", "Notiz", 160)], self.menue, versteckt=("isin", "kuerzel", "notiz"))
         self.l.sortiere("wert")
         self.l.geoeffnet.connect(self._auf)
+        self.l.itemSelectionChanged.connect(lambda: self.l._baut or self._diagramm())
         self.v.addWidget(self.l, 1)
-        self.v.addWidget(label("Kurse kommen von Yahoo Finance (ohne Gewähr, teils verzögert), Währungen von frankfurter.dev. Sparziele zählen nicht extra, "
-                               "weil das Geld auf einem Konto liegt.", "hint", True))
+        self.v.addWidget(label("Zeile anklicken hebt sie im Verlauf hervor, mit Strg vergleichst du mehrere. Kurse: Yahoo Finance (ohne Gewähr, teils verzögert), Währungen: frankfurter.dev.",
+                               "hint", True))
+        self.vl = None
+
+    def _wert(self, d):
+        if self.main.dialog(d):
+            self.main.kurse_laden(True)
 
     def _auf(self, i):
-        self.main.dialog(D.WertDialog(self, self.db, id_=i) if i > 0 else D.KontoDialog(self, self.db, -i))
+        self._wert(DG.WertDialog(self, self.db, id_=i)) if i > 0 else self.main.dialog(DG.KontoDialog(self, self.db, -i))
 
+    # ------------------------------------------------------------ Verlauf
+    @staticmethod
+    def _key(i):
+        return f"w{i}" if i > 0 else f"k{-i}"
+
+    def _linie(self, key, dazu):
+        i = int(key[1:]) * (1 if key[0] == "w" else -1) if key and key[0] in "wk" and key[1:].isdigit() else None
+        an = set(self.l.auswahl())
+        neu = (an ^ {i} if dazu else {i}) if i is not None else (an if dazu else set())
+        self.l._baut = True
+        self.l.clearSelection()
+        sm = self.l.selectionModel()
+        for z in range(self.l.rowCount()):
+            if self.l.item(z, 0).data(Qt.UserRole) in neu:
+                sm.select(self.l.model().index(z, 0), sm.SelectionFlag.Select | sm.SelectionFlag.Rows)
+        self.l._baut = False
+        self._diagramm()
+
+    def _diagramm(self):
+        vl = self.vl
+        if not vl:
+            return
+        tg, li = vl["tage"], vl["linien"]
+        an = [k for k in map(self._key, self.l.auswahl()) if k in li]
+        papiere = [k for k in an if li[k]["kurs"]]
+        prozent = self.modus.currentData() == "p" or (self.modus.currentData() is None and len(papiere) > 1)
+        if prozent and (papiere or not an):
+            def reihe(z):                       # reine Kursentwicklung, Einzahlungen verfälschen sie nicht
+                return [(t, 100 * (k / z["kurs"][0] - 1)) for t, k in zip(tg, z["kurs"])]
+            self.d.setzen([dict(key=k, name=z["name"], farbe=z["farbe"] or BLAU, punkte=reihe(z)) for k, z in li.items() if z["kurs"]],
+                          lambda x: f"{'+' if x > 0 else ''}{zahl(x, 1)} %", gewaehlt=papiere, leer="Noch keine Wertpapiere mit Kurs")
+            self.l_titel.setText("KURSENTWICKLUNG")
+            self.info.setText(" · ".join(f"<b>{li[k]['name']}</b> {'+' if x >= 0 else ''}{zahl(x, 1)} %" for k in papiere for x in [100 * (li[k]["kurs"][-1] / li[k]["kurs"][0] - 1)])
+                              or "Zeile anklicken, um ein Wertpapier hervorzuheben.")
+            return
+        if not an:
+            g = vl["gesamt"]
+            self.d.setzen([dict(key="g", name="Gesamt", farbe=T.BASE, punkte=list(zip(tg, g)), breit=True, flaeche=True)], euro_kurz)
+            self.l_titel.setText("VERLAUF GESAMT")
+            self.info.setText(f"<b>{veraenderung(g[0], g[-1])}</b> seit {datum(tg[0])}" + (f": davon Kurse {euro(vl['kursgewinn'], True)}, eingezahlt und ausgegeben {euro(vl['geld'], True)}"
+                                                                                           if vl["kursgewinn"] else ""))
+            return
+        ls = [dict(key=k, name=z["name"], farbe=z["farbe"] or BLAU, punkte=list(zip(tg, z["werte"]))) for k, z in li.items()]
+        teile = [f"<b>{li[k]['name']}</b> {euro(li[k]['werte'][-1])}, {veraenderung(li[k]['werte'][0], li[k]['werte'][-1])}" for k in an]
+        if len(an) == 1 and papiere:
+            z = self.db.one("SELECT * FROM werte WHERE id=?", (int(an[0][1:]),))
+            ein = R.eingezahlt(self.db, z, tg)
+            if ein[-1]:
+                ls = [x for x in ls if x["key"] == an[0]] + [dict(key="ein", name="Eingezahlt", farbe=GRAU, punkte=list(zip(tg, ein)))]
+                teile = [f"<b>{z['name']}</b>: eingezahlt {euro(ein[-1])}, heute {euro(li[an[0]]['werte'][-1])}, Gewinn {veraenderung(ein[-1], li[an[0]]['werte'][-1])}"]
+                an = an + ["ein"]
+        self.d.setzen(ls, euro_kurz, gewaehlt=an)
+        self.l_titel.setText("VERLAUF")
+        self.info.setText(" · ".join(teile) + f"  <span style='color:{T.c(GRAU)}'>seit {datum(tg[0])}</span>")
+
+    # ------------------------------------------------------------
     def refresh(self):
         x = R.vermoegen(self.db)
-        self.k[0].setzen(euro(x["gesamt"]), euro_text(x["gesamt"]) if x["gesamt"] < 0 else DUNKEL,
-                         f"{x['ohne_kurs']} ohne Kurs, nicht mitgezählt" if x["ohne_kurs"] else "")
+        self.vl = R.verlauf(self.db, zeit_von(self.db, self.zeit.currentData()))
+        g = self.vl["gesamt"]
+        self.k[0].setzen(euro(x["gesamt"]), ROT if x["gesamt"] < 0 else DUNKEL, f"{x['ohne_kurs']} ohne Kurs, nicht mitgezählt" if x["ohne_kurs"] else
+                         f"{veraenderung(g[0], g[-1])}, {self.zeit.currentText()}")
         self.k[1].setzen(euro(x["konten"]), BLAU)
         self.k[2].setzen(euro(x["papiere"]), VIOLETT, f"{euro(x['gewinn'], True)} seit Kauf" if x["gewinn"] else "")
         self.k[3].setzen(euro(x["schulden"]), ROT if x["schulden"] else DUNKEL)
+        raten = {}
+        for f in self.db.all("SELECT * FROM fixkosten WHERE art='sparen'"):
+            if R.fix_aktiv(f):
+                i = f["wert_id"] or -(f["ziel_konto_id"] or 0)
+                raten[i] = raten.get(i, 0) + R.pro_monat(f)
+
+        def rate(i):
+            return (f"{euro(raten[i])} / Monat", raten[i]) if i in raten else ("", 0)
         out, brutto = [], max(x["konten"] + x["papiere"] + x["sonst"], 1)
         for k in self.db.all("SELECT * FROM konten WHERE archiv=0"):
             w = R.kontostand(self.db, k["id"])
-            out.append((-k["id"], dict(name=k["name"], art=("Konto", "konto", k["farbe"], k["symbol"] or "bank"), wert=(euro(w), w, ROT if w < 0 else None),
-                                       menge=("", 0), kurs=("", 0), gewinn=("", 0), teil=(f"{zahl(100 * w / brutto, 1)} %", w))))
+            out.append((-k["id"], dict(name=k["name"], art=("Sparkonto" if -k["id"] in raten else "Konto", "konto", k["farbe"], k["symbol"] or "bank"),
+                                       wert=(euro(w), w, ROT if w < 0 else None), menge=("", 0), kurs=("", 0), gewinn=("", 0), teil=(f"{zahl(100 * w / brutto, 1)} %", w), spar=rate(-k["id"]))))
         for z in self.db.all("SELECT * FROM werte WHERE archiv=0"):
-            w = R.wert_von(z)
+            w = R.wert_von(self.db, z)
+            m, ein = R.bestand(self.db, z) if z["menge"] is not None else (None, None)
             s = -1 if z["art"] == "schuld" else 1
-            g = w - z["einstand"] if w is not None and z["menge"] is not None and z["einstand"] else None
+            gw = w - ein if w is not None and ein else None
             out.append((z["id"], dict(
-                name=z["name"], art=(WERTARTEN[z["art"]][0], WERTARTEN[z["art"]][0].lower(), z["farbe"], z["symbol"]), notiz=z["notiz"], kuerzel=z["kuerzel"],
-                menge=(f"{z['menge']:,.6f}".rstrip("0").rstrip(".").replace(",", " ").replace(".", ",") if z["menge"] is not None else "", z["menge"] or 0),
-                kurs=(f"{zahl(z['kurs_eur'], 2)} €" if z["kurs_eur"] is not None else "fehlt" if z["menge"] is not None else "", z["kurs_eur"] or 0),
+                name=z["name"], art=(WERTARTEN[z["art"]][0], WERTARTEN[z["art"]][0].lower(), z["farbe"], z["symbol"]), notiz=z["notiz"], kuerzel=z["kuerzel"], isin=z["isin"], spar=rate(z["id"]),
+                menge=(D.stueck_text(round(m, 6)) if m is not None else "", m or 0),
+                kurs=(f"{zahl(z['kurs_eur'], 2)} €" if z["kurs_eur"] is not None else "fehlt" if m is not None else "", z["kurs_eur"] or 0),
                 wert=(euro(s * w) if w is not None else "–", s * (w or 0), ROT if s < 0 else None),
-                gewinn=(f"{euro(g, True)} ({'+' if g >= 0 else ''}{zahl(100 * g / z['einstand'], 1)} %)" if g is not None else "", g or 0, euro_text(g or 0)),
-                stand=(f"{datum(z['kurs_zeit'][:10])} {z['kurs_zeit'][11:16]}" if z["kurs_zeit"] else "von Hand" if z["menge"] is not None else "", z["kurs_zeit"] or ""),
+                gewinn=(f"{euro(gw, True)} ({'+' if gw >= 0 else ''}{zahl(100 * gw / ein, 1)} %)" if gw is not None else "", gw or 0, euro_text(gw or 0)),
+                stand=(f"{datum(z['kurs_zeit'][:10])} {z['kurs_zeit'][11:16]}" if z["kurs_zeit"] else "von Hand" if m is not None else "", z["kurs_zeit"] or ""),
                 teil=(f"{zahl(100 * w / brutto, 1)} %", w) if w is not None and s > 0 else ("", 0))))
         self.l.fuellen(out)
-        v = self.db.all("SELECT * FROM (SELECT * FROM verlauf ORDER BY datum DESC LIMIT 400) ORDER BY datum")
-        from .widgets import euro_kurz
-        self.d.setzen([datum(r["datum"])[:6] for r in v], [
-            ("Gesamt", T.BASE, [r["konten"] + r["papiere"] + r["sonst"] - r["schulden"] for r in v], "linie")] + (
-            [("Aktien und ETFs", VIOLETT, [r["papiere"] for r in v], "linie")] if any(r["papiere"] for r in v) else []), euro_kurz)
+        self._diagramm()
 
     def menue(self, m, ids):
-        if len(ids) == 1:
-            i = ids[0]
-            m.addAction("Bearbeiten …", lambda: self._auf(i))
-            if i > 0 and self.db.wert("SELECT menge FROM werte WHERE id=?", (i,)) is not None:
-                m.addAction("Kauf oder Verkauf eintragen …", lambda: self.main.dialog(D.NachkaufDialog(self, self.db, i)))
-            if i > 0:
-                m.addAction("Löschen …", lambda: self._weg(i))
+        if len(ids) != 1:
+            return
+        i = ids[0]
+        m.addAction("Bearbeiten …", lambda: self._auf(i))
+        if i < 0:
+            m.addAction("Kontostand abgleichen …", lambda: self.main.dialog(DG.AbgleichDialog(self, self.db, -i)))
+            m.addAction("Aus Erspartem bezahlen …", lambda: self.main.neue_buchung("ausgabe", dict(art="ausgabe", konto_id=-i, erspart=1)))
+            m.addAction("Umbuchen …", lambda: self.main.neue_buchung("umbuchung", dict(art="umbuchung", konto_id=-i)))
+            m.addAction("Regelmäßig besparen …", lambda: self.main.dialog(DG.FixDialog(self, self.db, art="sparen", vorgabe=dict(ziel_konto_id=-i, name=self._name(i)))))
+            return
+        if self.db.wert("SELECT menge FROM werte WHERE id=?", (i,)) is not None:
+            m.addAction("Kauf oder Verkauf eintragen …", lambda: self.main.dialog(DG.NachkaufDialog(self, self.db, i)))
+            m.addAction("Regelmäßig besparen …", lambda: self.main.dialog(DG.FixDialog(self, self.db, art="sparen", vorgabe=dict(wert_id=i, name=self._name(i)))))
+        m.addAction("Löschen …", lambda: self._weg(i))
+
+    def _name(self, i):
+        return self.db.wert(f"SELECT name FROM {'werte' if i > 0 else 'konten'} WHERE id=?", (abs(i),))
 
     def _weg(self, i):
-        if fragen(self, "Löschen", f"„{self.db.wert('SELECT name FROM werte WHERE id=?', (i,))}“ aus dem Vermögen entfernen?"):
+        n = self.db.wert("SELECT (SELECT COUNT(*) FROM buchungen WHERE wert_id=:i) + (SELECT COUNT(*) FROM fixkosten WHERE wert_id=:i)", dict(i=i))
+        if n:                                   # Buchungen hängen daran: nur ausblenden
+            if fragen(self, "Ausblenden", f"„{self._name(i)}“ hat {n} Käufe oder Sparraten und wird darum nur ausgeblendet. Es zählt dann nicht mehr zum Vermögen, Sparraten darauf werden "
+                      "pausiert.", "Ausblenden"):
+                with self.db.con:
+                    self.db._save("werte", dict(archiv=1), i)
+                    self.db.con.execute("UPDATE fixkosten SET pause=1 WHERE wert_id=?", (i,))
+                self.main.geaendert()
+        elif fragen(self, "Löschen", f"„{self._name(i)}“ aus dem Vermögen entfernen?"):
             self.db.run("DELETE FROM werte WHERE id=?", (i,))
             self.main.geaendert()
 
 
 # ---------------------------------------------------------------- Sparen & Budgets
-class Sparen(Seite):
+class Sparen(MitReitern):
     def __init__(self, main):
         super().__init__(main, "sparen", "Sparen & Budgets")
-        self.kopf.addWidget(neu_knopf([("Sparen / Entnahme", "sparschwein", lambda: main.neue_buchung("sparen")),
+        self.b_faellig, self._faellig = faellig_knopf(self, "sparen")
+        self.kopf.addWidget(self.b_faellig)
+        self.kopf.addWidget(neu_knopf([("Sparrate", "wiederholen", lambda: main.dialog(DG.FixDialog(self, self.db, art="sparen"))),
+                                       ("Einmal sparen / Entnahme", "sparschwein", lambda: main.neue_buchung("sparen")),
                                        ("Sparziel", "ziel", lambda: main.dialog(D.ZielDialog(self, self.db)))]))
-        self.t = QTabWidget()
         self.v.addWidget(self.t, 1)
+        v = self.reiter("Sparraten")
+        self.k = kennzahlen(v, ("Pro Monat", "Pro Jahr", "Sparquote", "Bleibt nach allem"))
+        self.l = FixListe(self, "sparen")
+        v.addWidget(self.l, 1)
         self.felder = []
         for n in ("Sparziele", "Budgets"):
             w = QWidget()
@@ -512,6 +860,15 @@ class Sparen(Seite):
             self.felder.append(g)
 
     def refresh(self):
+        self._faellig()
+        self.l.laden()
+        s = regelmaessig(self.db)
+        ein = s["einnahme"]
+        self.k[0].setzen(euro(s["sparen"]), VIOLETT, "alle laufenden Sparraten")
+        self.k[1].setzen(euro(s["sparen"] * 12), VIOLETT)
+        self.k[2].setzen(f"{zahl(100 * s['sparen'] / ein, 1)} %" if ein else "–", sub="vom regelmäßigen Einkommen" if ein else "Gehalt unter Einkommen → Regelmäßig anlegen")
+        rest = ein - s["ausgabe"] - s["sparen"]
+        self.k[3].setzen(euro(rest) if ein else "–", euro_text(rest) if ein else DUNKEL, "nach Fixkosten und Sparraten")
         g = self.felder[0]
         leeren(g)
         r = self.db.all("SELECT * FROM sparziele ORDER BY archiv, name")
@@ -522,12 +879,25 @@ class Sparen(Seite):
             if x["ziel"]:
                 v.addWidget(Fortschritt(f"{zahl(min(100 * s / x['ziel'], 999), 0)} % von {euro(x['ziel'])}", "geschafft" if s >= x["ziel"] else
                                         f"fehlen {euro(x['ziel'] - s)}", s / x["ziel"], x["farbe"]))
-            if x["ziel"] and x["bis"] and s < x["ziel"]:
-                mon = (int(x["bis"][:4]) - date.today().year) * 12 + int(x["bis"][5:7]) - date.today().month
-                v.addWidget(label(f"Bis {datum(x['bis'])}: {euro((x['ziel'] - s) / max(mon, 1))} pro Monat nötig" if mon > 0 else
-                                  f"Termin war {datum(x['bis'])}", "hint"))
+            raten = [q for q in self.db.all("SELECT * FROM fixkosten WHERE sparziel_id=?", (x["id"],)) if R.fix_aktiv(q)]
+            pm = sum(R.pro_monat(q) for q in raten)
+            if x["ziel"] and s < x["ziel"]:
+                t = []
+                if x["bis"]:
+                    mon = (int(x["bis"][:4]) - date.today().year) * 12 + int(x["bis"][5:7]) - date.today().month
+                    t.append(f"Bis {datum(x['bis'])}: {euro((x['ziel'] - s) / max(mon, 1))} pro Monat nötig" if mon > 0 else f"Termin war {datum(x['bis'])}")
+                if pm:
+                    n = -(-(x["ziel"] - s) // pm)
+                    fertig = monate_dazu(date.today().isoformat(), n)
+                    t.append(f"Mit {euro(pm)} pro Monat erreicht im {MONATE[int(fertig[5:7]) - 1]} {fertig[:4]}")
+                v.addWidget(label(" · ".join(t), "hint", True))
+            elif x["ziel"] and raten:
+                v.addWidget(label("Ziel erreicht. Die Sparrate läuft noch weiter:", "hint"))
+                v.addWidget(knopf("Sparrate umleiten …", lambda i=raten[0]["id"]: self.main.dialog(DG.FixDialog(self, self.db, i)), "tauschen"), 0, Qt.AlignLeft)
             h = QHBoxLayout()
-            h.addWidget(knopf("Einzahlen", lambda i=x["id"]: self.main.neue_buchung("sparen", dict(art="sparen", sparziel_id=i, text=f"Sparen {self._n(i)}", datum=None)), "plus"))
+            h.addWidget(knopf("Einzahlen", lambda i=x["id"]: self.main.neue_buchung("sparen", dict(art="sparen", sparziel_id=i, text=f"Sparen {self._n(i)}")), "plus"))
+            if not raten:
+                h.addWidget(knopf("Sparrate …", lambda i=x["id"]: self.main.dialog(DG.FixDialog(self, self.db, art="sparen", vorgabe=dict(sparziel_id=i, name=self._n(i)))), "wiederholen"))
             h.addWidget(knopf("Bearbeiten", lambda i=x["id"]: self.main.dialog(D.ZielDialog(self, self.db, i)), "stift"))
             h.addStretch()
             v.addLayout(h)
@@ -588,6 +958,7 @@ class Dokumente(Seite):
         icons.search_icon(self.such)
         self.such.textChanged.connect(lambda _: self.refresh())
         self.kopf.addWidget(self.such)
+        self.kopf.addWidget(knopf("Fotos vom Handy", lambda: main.go(("handy", None)), "bild"))
         self.l = Liste(main.config, "dokumente", [("name", "Datei", 300), ("zu", "Gehört zu", 340), ("datum", "Hinzugefügt", 120)], self.menue, dehnen="zu")
         self.l.setIconSize(QSize(30, 30))
         self.l.sortiere("datum")
@@ -597,9 +968,9 @@ class Dokumente(Seite):
     def refresh(self):
         t = self.such.text().strip().lower()
         out = []
-        for r in self.db.all("""SELECT d.*, b.text btext, b.datum bdatum, s.arbeit, f.name fz FROM dateien d LEFT JOIN buchungen b ON b.id=d.buchung_id
-                LEFT JOIN service s ON s.id=d.service_id LEFT JOIN fahrzeuge f ON f.id=COALESCE(d.fahrzeug_id, s.fahrzeug_id)"""):
-            zu = f"{r['btext']} ({datum(r['bdatum'])})" if r["buchung_id"] else " – ".join(x for x in (r["fz"], r["arbeit"]) if x)
+        for r in self.db.all("""SELECT d.*, b.text btext, b.datum bdatum, r.name rep, r.datum rdatum, f.name fz FROM dateien d LEFT JOIN buchungen b ON b.id=d.buchung_id
+                LEFT JOIN reparaturen r ON r.id=d.reparatur_id LEFT JOIN fahrzeuge f ON f.id=COALESCE(d.fahrzeug_id, r.fahrzeug_id)"""):
+            zu = f"{r['fz']}: {r['rep']} ({datum(r['rdatum'])})" if r["rep"] else f"{r['btext']} ({datum(r['bdatum'])})" if r["buchung_id"] else r["fz"] or ""
             if t in (r["name"] + zu).lower():
                 out.append((r["id"], dict(name=r["name"], zu=zu, datum=(datum(r["datum"]), r["datum"]))))
         self.l.fuellen(out)
@@ -614,9 +985,9 @@ class Dokumente(Seite):
 
     def menue(self, m, ids):
         m.addAction("Öffnen", lambda: [self.oeffnen(i) for i in ids[:10]])
-        b = self.db.wert("SELECT buchung_id FROM dateien WHERE id=?", (ids[0],))
-        if len(ids) == 1 and b:
-            m.addAction("Zugehörige Buchung öffnen …", lambda: self.main.buchung_oeffnen(b))
+        r = self.db.one("SELECT buchung_id, reparatur_id FROM dateien WHERE id=?", (ids[0],))
+        if len(ids) == 1 and (r["buchung_id"] or r["reparatur_id"]):
+            m.addAction("Zugehörigen Eintrag öffnen …", lambda: self.main.go(("reparatur", r["reparatur_id"]) if r["reparatur_id"] else ("buchung", r["buchung_id"])))
         m.addAction("Löschen …", lambda: self._weg(ids))
 
     def _weg(self, ids):

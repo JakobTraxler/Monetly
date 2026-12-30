@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox,
                                QMessageBox, QTabWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget)
 
 from . import dialoge as D
-from . import icons
+from . import handy, icons
 from . import theme as T
 from .changelog import VERSIONEN
 from .core import VERSION, euro
@@ -48,7 +48,7 @@ class Einstellungen(Seite):
         v.addWidget(f)
         f, k = karte("Hell oder dunkel")
         self.modus = QComboBox()
-        for a, t in (("hell", "Hell"), ("dunkel", "Dunkel"), ("system", "Wie in Windows eingestellt")):
+        for a, t in (("hell", "Hell"), ("dunkel", "Dunkel"), ("system", "Wie am Computer eingestellt")):
             self.modus.addItem(t, a)
         self.modus.setCurrentIndex(max(0, self.modus.findData(c.get("darstellung", "hell"))))
         self.modus.setMaximumWidth(300)
@@ -71,6 +71,14 @@ class Einstellungen(Seite):
         q.toggled.connect(lambda an: c.set("fotos_klein", an))
         k.addWidget(q)
         k.addWidget(label("Die Originale auf deinem Computer oder Handy bleiben unverändert.", "hint"))
+        self.l_handy = label("", umbruch=True)
+        k.addWidget(self.l_handy)
+        h = QHBoxLayout()
+        h.addWidget(knopf("Handy-Ordner einrichten …", lambda: self.main.go(("handy", None)), "ordner"))
+        self.b_handy = knopf("Nicht mehr verwenden", lambda: (c.set("handy_ordner", None), self.refresh()))
+        h.addWidget(self.b_handy)
+        h.addStretch()
+        k.addLayout(h)
         v.addWidget(f)
         v.addStretch()
 
@@ -120,6 +128,12 @@ class Einstellungen(Seite):
                                ("Einnahmen-Kategorie", "einnahmen", lambda: self.main.dialog(D.KategorieDialog(self, self.db, art="einnahme")))]))
         h.addWidget(label("Eigene Symbole, Farben und Budgets. Konten legst du unter „Vermögen“ an.", "hint"))
         h.addStretch()
+        v.addLayout(h)
+        h = QHBoxLayout()
+        self.l_auf = label("Die alte Kategorie „Fahrzeug: Fixkosten“ passt besser aufgeteilt in Versicherung, Mitgliedschaften und Vignette.", "infoText", True)
+        self.b_auf = knopf("Vorschlag ansehen …", lambda: self.main.dialog(AufteilenDialog(self, self.db)))
+        h.addWidget(self.l_auf, 1)
+        h.addWidget(self.b_auf)
         v.addLayout(h)
         self.l_kat = Liste(self.main.config, "kategorien", [("name", "Name", 280), ("art", "Für", 120), ("budget", "Budget pro Monat", 150), ("n", "Buchungen", 110),
                                                             ("an", "Status", 140)], self._katmenue, dehnen="name")
@@ -247,7 +261,7 @@ class Einstellungen(Seite):
         neu = (u.info or {}).get("version", "")
         self.l_upd.setText({"": f"Du hast Version {VERSION}.", "suche": "Suche läuft …", "aktuell": f"Du hast die neueste Version ({VERSION}).",
                             "laedt": f"Version {neu} wird heruntergeladen: {u.prozent} %", "bereit": f"Version {neu} ist geladen und geprüft.",
-                            "neu": f"Version {neu} ist auf GitHub verfügbar. Dieses Monetly läuft nicht als installiertes Windows-Programm, darum bitte dort laden.",
+                            "neu": f"Version {neu} ist auf GitHub verfügbar. Dieses Monetly ist nicht installiert, darum bitte dort laden.",
                             "fehler": u.text}[u.stand])
         self.b_such.setEnabled(u.stand not in ("suche", "laedt"))
         self.b_inst.setVisible(u.stand == "bereit")
@@ -255,6 +269,11 @@ class Einstellungen(Seite):
     # ------------------------------------------------------------
     def refresh(self):
         self._nav_knoepfe()
+        p = handy.ordner(self.main.config)
+        self.l_handy.setText(f"Fotos vom Handy: {p}" if p else "Fotos vom Handy: Noch kein Ordner gewählt. In einen Cloud-Ordner gelegte Fotos kannst du hier am Computer zuordnen.")
+        self.b_handy.setVisible(bool(p))
+        for w in (self.l_auf, self.b_auf):
+            w.setVisible(bool(AufteilenDialog.offen(self.db)))
         self.l_kat.fuellen([(r["id"], dict(
             name=(r["name"], r["name"].lower(), r["farbe"], r["symbol"]), art="Einnahme" if r["art"] == "einnahme" else "Ausgabe", n=(str(r["n"]), r["n"]),
             budget=(euro(r["budget"]) if r["budget"] else "", r["budget"] or 0), an="ausgeblendet" if r["archiv"] else "aktiv"))
@@ -270,3 +289,41 @@ class Einstellungen(Seite):
             it.setData(Qt.UserRole, str(p))
             self.l_back.addItem(it)
 
+
+class AufteilenDialog(D.Dlg):
+    """Einmaliger Vorschlag nach 0.1: „Fahrzeug: Fixkosten“ in Versicherung, Mitgliedschaft und Vignette aufteilen."""
+    ALT = "Fahrzeug: Fixkosten"
+
+    @classmethod
+    def offen(cls, db):
+        return [(t, r["id"], r[s]) for t, s in (("buchungen", "text"), ("fixkosten", "name"))
+                for r in db.all(f"SELECT x.id, x.{s} FROM {t} x JOIN kategorien k ON k.id=x.kategorie_id WHERE k.name=? AND k.art='ausgabe'", (cls.ALT,))]
+
+    def __init__(self, parent, db):
+        super().__init__(parent, "Kategorie aufteilen", "tag", breite=640)
+        from .excelimport import fixkosten_kategorie
+        self.db = db
+        self.aussen.addWidget(label("Beim Fahrzeug bleibt alles gleich zugeordnet, nur die Kategorie wird genauer.", "hint", True))
+        w = QWidget()
+        g = QGridLayout(w)
+        self.felder = {}
+        for z, n in enumerate(sorted({x[2] for x in self.offen(db)}, key=str.lower)):
+            c = QComboBox()
+            c.addItems(["Versicherung", "Vignette & Maut", "Abos & Mitgliedschaften", "Fahrzeug: Gebühren", self.ALT])
+            c.setCurrentText(fixkosten_kategorie(n))
+            g.addWidget(label(n), z, 0)
+            g.addWidget(c, z, 1)
+            self.felder[n] = c
+        g.setColumnStretch(0, 1)
+        s = rollflaeche(w)
+        s.setMinimumHeight(260)
+        self.aussen.addWidget(s)
+        self.fertig("Übernehmen")
+
+    def speichern(self):
+        with self.db.con:
+            for t, i, n in self.offen(self.db):
+                self.db._save(t, dict(kategorie_id=self.db.kategorie(self.felder[n].currentText())), i)
+            if not self.offen(self.db):         # leer: nicht mehr zur Auswahl anbieten
+                self.db.con.execute("UPDATE kategorien SET archiv=1 WHERE name=? AND art='ausgabe'", (self.ALT,))
+        return None

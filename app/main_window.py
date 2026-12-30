@@ -1,7 +1,7 @@
 """Hauptfenster und Programmstart."""
 import sys
 import traceback
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from PySide6.QtCore import QEvent, QLocale, QObject, QSize, Qt, QTimer, QTranslator
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QKeySequence, QShortcut
@@ -9,7 +9,9 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHB
                                QMessageBox, QStackedWidget, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget)
 
 from . import dialoge as D
-from . import icons, kurse, stil
+from . import dialoge_fahrzeug as DF
+from . import dialoge_geld as DG
+from . import handy, icons, kurse, sprit, stil
 from . import rechnen as R
 from . import theme as T
 from .backup import BackupManager
@@ -17,16 +19,17 @@ from .core import APP_TITLE, ASSETS, VERSION, Config, Database
 from .einstellungen import Einstellungen
 from .fahrzeuge import Fahrzeuge
 from .seiten import Buchungen, Dokumente, Einkommen, Fixkosten, Sparen, Uebersicht, Vermoegen
+from .spritseite import Spritpreise
 from .updater import Updater
 from .widgets import fragen, knopf, liste_aus
 
 # (Schlüssel, Name, Farbe) – #E74011 steht für die Akzentfarbe
 NAV = [("uebersicht", "Übersicht", "#E74011"), ("buchungen", "Buchungen", "#2563eb"), ("einkommen", "Einkommen", "#16a34a"), ("fixkosten", "Fixkosten", "#db2777"),
-       ("vermoegen", "Vermögen", "#7c3aed"), ("sparen", "Sparen & Budgets", "#d97706"), ("fahrzeuge", "Fahrzeuge", "#0891b2"), ("dokumente", "Dokumente", "#0f766e"),
+       ("vermoegen", "Vermögen", "#7c3aed"), ("sparen", "Sparen & Budgets", "#d97706"), ("fahrzeuge", "Fahrzeuge", "#0891b2"), ("sprit", "Spritpreise", "#b45309"), ("dokumente", "Dokumente", "#0f766e"),
        ("einstellungen", "Einstellungen", "#6b7280")]
 GRUPPEN = {"uebersicht": "", "buchungen": "GELD", "vermoegen": "VERMÖGEN", "fahrzeuge": "FAHRZEUGE", "dokumente": "ABLAGE", "einstellungen": ""}
-SYMBOLE = {"einkommen": "gehalt", "fixkosten": "wiederholen", "vermoegen": "verlauf", "sparen": "sparschwein", "fahrzeuge": "auto"}
-SEITEN = dict(uebersicht=Uebersicht, buchungen=Buchungen, einkommen=Einkommen, fixkosten=Fixkosten, vermoegen=Vermoegen, sparen=Sparen, fahrzeuge=Fahrzeuge,
+SYMBOLE = {"einkommen": "gehalt", "fixkosten": "wiederholen", "vermoegen": "verlauf", "sparen": "sparschwein", "fahrzeuge": "auto", "sprit": "zapfsaeule"}
+SEITEN = dict(uebersicht=Uebersicht, buchungen=Buchungen, einkommen=Einkommen, fixkosten=Fixkosten, vermoegen=Vermoegen, sparen=Sparen, fahrzeuge=Fahrzeuge, sprit=Spritpreise,
               dokumente=Dokumente, einstellungen=Einstellungen)
 
 
@@ -37,7 +40,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.config, self.db, self.backup = config, db, backup
         self.updater = Updater(config, self)
-        self._zu = self._laedt_kurse = False
+        self._zu = self._laedt_kurse = self._laedt_sprit = False
         self.resize(1400, 880)
         self._bauen()
         for taste, fn in (("Ctrl+K", self.suchen), ("Ctrl+S", self.jetzt_sichern), ("Ctrl+N", lambda: self.neue_buchung("ausgabe")),
@@ -50,7 +53,20 @@ class MainWindow(QMainWindow):
         """Alles, was nach dem Anzeigen im Hintergrund laufen darf (in Tests nicht aufgerufen)."""
         QTimer.singleShot(1500, self._auto_sicherung)
         QTimer.singleShot(2500, self.updater.beim_start)
+        QTimer.singleShot(400, self._automatisch)
         QTimer.singleShot(3000, lambda: self.kurse_laden(False))
+        QTimer.singleShot(3500, lambda: self.sprit_laden(False))
+        self._stunde = QTimer(self)             # läuft Monetly tagelang, trotzdem täglich neue Kurse, Preise und Termine
+        self._stunde.timeout.connect(lambda: (self._automatisch(), self.kurse_laden(False), self.sprit_laden(False)))
+        self._stunde.start(3600 * 1000)
+
+    def _automatisch(self):
+        """Nur Einträge, bei denen „Automatisch buchen“ angehakt ist."""
+        f = R.automatisch_buchen(self.db)
+        if f:
+            namen = list(dict.fromkeys(n for n, _d in f))
+            self.statusBar().showMessage(f"Automatisch gebucht: {', '.join(namen)}" + (f" ({len(f)} Zahlungen)" if len(f) > len(namen) else ""), 20000)
+            self.geaendert()
 
     # ------------------------------------------------------------ Aufbau
     def _bauen(self):
@@ -99,7 +115,7 @@ class MainWindow(QMainWindow):
         self.b_update = knopf("", self._update_klick, "import", "primary")
         self.b_update.hide()
         sl.addWidget(self.b_update)
-        for t, s, fn, tip in (("  Suchen", "suche", self.suchen, "Überall suchen (Strg+K)"), ("  Importieren …", "import", self.importieren, "Auto-Kosten-Excel übernehmen"),
+        for t, s, fn, tip in (("  Suchen", "suche", self.suchen, "Überall suchen (Strg+K)"), ("  Importieren …", "import", self.importieren, "Auto-Kosten- oder Finanz-Excel übernehmen"),
                               ("  Exportieren …", "export", self.exportieren, "Alle Daten als Excel-Datei")):
             sl.addWidget(knopf(t, fn, s, tip=tip))
         v = QLabel(f"Version {VERSION}")
@@ -181,10 +197,18 @@ class MainWindow(QMainWindow):
         if k == "buchung":
             return self.buchung_oeffnen(x)
         if k == "fix":
-            return self.dialog(D.FixDialog(self, self.db, x))
+            return self.dialog(DG.FixDialog(self, self.db, x))
         if k == "wert":
-            return self.dialog(D.WertDialog(self, self.db, id_=x))
+            return self.dialog(DG.WertDialog(self, self.db, id_=x))
+        if k == "reparatur":
+            return self.dialog(DF.ReparaturDialog(self, self.db, id_=x))
+        if k == "faellig":
+            return R.faellige(self.db) and self.dialog(DG.FaelligDialog(self, self.db))
+        if k == "handy":
+            return handy.HandyDialog(self).exec()
         s = self.seiten[k]
+        if k in ("fixkosten", "sparen", "einkommen") and x is not None:
+            s.t.setCurrentIndex(x)
         if k == "buchungen" and x:
             s.filter = x
         if k == "fahrzeuge" and x:
@@ -219,7 +243,6 @@ class MainWindow(QMainWindow):
     def geaendert(self):
         """Nach jeder Änderung an den Daten aufrufen."""
         self._jahre(self.jahr())
-        R.verlauf_merken(self.db)
         self.refresh()
 
     # ------------------------------------------------------------ Aktionen
@@ -231,23 +254,33 @@ class MainWindow(QMainWindow):
 
     def neu_menue(self):
         return [("Ausgabe", "ausgaben", lambda: self.neue_buchung("ausgabe")), ("Einnahme", "einnahmen", lambda: self.neue_buchung("einnahme")),
-                ("Tanken", "zapfsaeule", self.neue_tankung), ("Sparen", "sparschwein", lambda: self.neue_buchung("sparen")),
+                ("Tanken", "zapfsaeule", self.neue_tankung), ("Reparatur / Service", "werkzeug", self.neue_reparatur), ("Sparen", "sparschwein", lambda: self.neue_buchung("sparen")),
                 ("Umbuchung zwischen Konten", "tauschen", lambda: self.neue_buchung("umbuchung"))]
 
-    def neue_buchung(self, art, vorgabe=None, service=False):
-        self.dialog(D.BuchungDialog(self, self.db, art, vorgabe=vorgabe, service=service))
+    def neue_buchung(self, art, vorgabe=None):
+        self.dialog(D.BuchungDialog(self, self.db, art, vorgabe=vorgabe))
+
+    def _fahrzeug_da(self):
+        if self.db.wert("SELECT COUNT(*) FROM fahrzeuge WHERE archiv=0"):
+            return True
+        QMessageBox.information(self, "Noch kein Fahrzeug", "Lege zuerst ein Fahrzeug an.")
+        return self.dialog(D.FahrzeugDialog(self, self.db))
 
     def neue_tankung(self, fz=None):
-        if not self.db.wert("SELECT COUNT(*) FROM fahrzeuge WHERE archiv=0"):
-            QMessageBox.information(self, "Noch kein Fahrzeug", "Lege zuerst ein Fahrzeug an.")
-            if not self.dialog(D.FahrzeugDialog(self, self.db)):
-                return
-        self.dialog(D.TankDialog(self, self.db, fz))
+        if self._fahrzeug_da():
+            self.dialog(D.TankDialog(self, self.db, fz))
+
+    def neue_reparatur(self):
+        if self._fahrzeug_da():
+            self.dialog(DF.ReparaturDialog(self, self.db))
 
     def buchung_oeffnen(self, i):
         t = self.db.wert("SELECT id FROM tankungen WHERE buchung_id=?", (i,))
+        r = self.db.wert("SELECT reparatur_id FROM buchungen WHERE id=?", (i,))
         if t:
             self.dialog(D.TankDialog(self, self.db, id_=t))
+        elif r:                                 # Zahlung einer Reparatur: gleich die ganze Mappe öffnen
+            self.dialog(DF.ReparaturDialog(self, self.db, id_=r))
         elif self.db.wert("SELECT 1 FROM buchungen WHERE id=?", (i,)):
             self.dialog(D.BuchungDialog(self, self.db, id_=i))
 
@@ -255,7 +288,7 @@ class MainWindow(QMainWindow):
         q = ",".join("?" * len(ids))
         if len(ids) == 1:
             m.addAction(icons.icon("stift", "#6b7280", 16), "Bearbeiten …", lambda: self.buchung_oeffnen(ids[0]))
-            if not self.db.wert("SELECT 1 FROM tankungen WHERE buchung_id=?", (ids[0],)):
+            if not self.db.wert("SELECT 1 FROM buchungen WHERE id=? AND (reparatur_id IS NOT NULL OR id IN (SELECT buchung_id FROM tankungen))", (ids[0],)):
                 m.addAction(icons.icon("kopieren", "#6b7280", 16), "Als Vorlage für neue Buchung …", lambda: self._kopie(ids[0]))
         arten = {r["art"] for r in self.db.all(f"SELECT DISTINCT art FROM buchungen WHERE id IN ({q})", ids)}
         if len(arten) == 1 and arten <= {"ausgabe", "einnahme"}:
@@ -263,35 +296,50 @@ class MainWindow(QMainWindow):
             u = QMenu("Kategorie", m)
             u.setIcon(icons.icon("tag", "#6b7280", 16))
             for i, n, s, f in liste_aus(self.db, "kategorien", None, "art=?", (art,)):
-                u.addAction(icons.icon(s, f, 16), n.replace("&", "&&")).triggered.connect(lambda _=0, i=i: self._setzen(ids, "kategorie_id", i))
+                u.addAction(icons.icon(s, f, 16), n.replace("&", "&&")).triggered.connect(lambda _=0, i=i: self._setzen(ids, kategorie_id=i))
             m.addMenu(u)
-        if arten <= {"ausgabe", "einnahme"} and not self.db.wert(f"SELECT 1 FROM tankungen WHERE buchung_id IN ({q})", ids):
+        if arten <= {"ausgabe", "einnahme"} and not self.db.wert(f"SELECT 1 FROM buchungen WHERE id IN ({q}) AND (reparatur_id IS NOT NULL OR id IN "
+                                                                                     "(SELECT buchung_id FROM tankungen))", ids):
             u = QMenu("Fahrzeug", m)
             u.setIcon(icons.icon("auto", "#6b7280", 16))
-            u.addAction("Kein Fahrzeug").triggered.connect(lambda: self._setzen(ids, "fahrzeug_id", None))
+            u.addAction("Kein Fahrzeug").triggered.connect(lambda: self._setzen(ids, fahrzeug_id=None, gruppe_id=None))
             for i, n, s, f in liste_aus(self.db, "fahrzeuge"):
-                u.addAction(icons.icon(s or "auto", f, 16), n.replace("&", "&&")).triggered.connect(lambda _=0, i=i: self._setzen(ids, "fahrzeug_id", i))
+                u.addAction(icons.icon(s or "auto", f, 16), n.replace("&", "&&")).triggered.connect(lambda _=0, i=i: self._setzen(ids, fahrzeug_id=i, gruppe_id=None))
+            for i, n, s, f in liste_aus(self.db, "gruppen"):
+                u.addAction(icons.icon(s or "tauschen", f, 16), n.replace("&", "&&")).triggered.connect(lambda _=0, i=i: self._setzen(ids, fahrzeug_id=None, gruppe_id=i, km=None))
             m.addMenu(u)
+        if arten <= {"ausgabe", "einnahme"}:
+            m.addAction(icons.icon("tag", "#6b7280", 16), "Stichwort dazugeben …", lambda: self._stichwort(ids))
         m.addAction(icons.icon("kalender", "#6b7280", 16), "Datum setzen …", lambda: self._datum(ids))
         m.addSeparator()
         m.addAction(icons.icon("papierkorb", "#dc2626", 16), "Löschen …", lambda: self.buchungen_loeschen(ids))
 
     def _kopie(self, i):
         r = dict(self.db.one("SELECT * FROM buchungen WHERE id=?", (i,)))
-        for k in ("id", "datum", "km", "fixkosten_id"):
+        for k in ("id", "datum", "km", "fixkosten_id", "stueck"):
             r.pop(k)
         self.neue_buchung(r["art"], r)
 
-    def _setzen(self, ids, spalte, wert):
+    def _setzen(self, ids, **werte):
         with self.db.con:
             for i in ids:
-                self.db._save("buchungen", {spalte: wert}, i)
-                if spalte == "fahrzeug_id":                       # verknüpfte Service-Arbeit zieht mit um
-                    if wert is None:
-                        self.db.con.execute("DELETE FROM service WHERE buchung_id=?", (i,))
-                    else:
-                        self.db.con.execute("UPDATE service SET fahrzeug_id=? WHERE buchung_id=?", (wert, i))
+                self.db._save("buchungen", werte, i)
         self.geaendert()
+
+    def _stichwort(self, ids):
+        d = D.Dlg(self, "Stichwort dazugeben", "tag")
+        e = QComboBox()
+        e.setEditable(True)
+        e.addItems(D.alle_stichworte(self.db))
+        e.setCurrentText("")
+        d.form.addRow(f"Für {len(ids)} Buchung(en)", e)
+        d.fertig("Übernehmen")
+        if d.exec() and e.currentText().strip():
+            with self.db.con:
+                for i in ids:
+                    alt = self.db.wert("SELECT stichworte FROM buchungen WHERE id=?", (i,)) or ""
+                    self.db._save("buchungen", dict(stichworte=D.stichworte(f"{alt}, {e.currentText()}")), i)
+            self.geaendert()
 
     def _datum(self, ids):
         d = D.Dlg(self, "Datum setzen", "kalender")
@@ -302,15 +350,14 @@ class MainWindow(QMainWindow):
             with self.db.con:
                 for i in ids:
                     self.db._save("buchungen", dict(datum=f.iso()), i)
-                    self.db.con.execute("UPDATE service SET datum=? WHERE buchung_id=?", (f.iso(), i))
             self.geaendert()
 
     def buchungen_loeschen(self, ids):
         q = ",".join("?" * len(ids))
-        n = self.db.wert(f"SELECT COUNT(*) FROM dateien WHERE buchung_id IN ({q})", ids)
-        s = self.db.wert(f"SELECT COUNT(*) FROM service WHERE buchung_id IN ({q})", ids)
-        dazu = [x for x in (f"{n} angehängte Dateien" if n else "", f"{s} verknüpfte Service-Einträge" if s else "") if x]
-        if fragen(self, "Löschen", f"{len(ids)} Buchung(en) löschen?" + (f"\n\nDabei verschwinden auch {' und '.join(dazu)}." if dazu else "")):
+        n = self.db.wert(f"SELECT COUNT(*) FROM dateien WHERE reparatur_id IS NULL AND buchung_id IN ({q})", ids)
+        r = self.db.wert(f"SELECT COUNT(*) FROM buchungen WHERE reparatur_id IS NOT NULL AND id IN ({q})", ids)
+        if fragen(self, "Löschen", f"{len(ids)} Buchung(en) löschen?" + (f"\n\nDabei verschwinden auch {n} angehängte Dateien." if n else "")
+                  + (f"\n\n{r} davon sind Zahlungen von Reparaturen. Die Reparatur selbst bleibt erhalten, nur ohne diese Kosten." if r else "")):
             self.db.buchung_loeschen(ids)
             self.geaendert()
 
@@ -318,15 +365,21 @@ class MainWindow(QMainWindow):
         D.SucheDialog(self).exec()
 
     def importieren(self):
+        """Erkennt selbst, ob es eine Auto-Kosten- oder eine Finanz-Excel ist; enthält sie beides, kommt beides nacheinander."""
         f = D.datei_waehlen(self)
-        if f:
-            try:
-                d = D.ImportDialog(self, f)
-            except Exception as e:  # noqa: BLE001
-                QMessageBox.warning(self, "Excel importieren", f"Diese Datei lässt sich nicht lesen:\n{e}")
-                return
-            if self.dialog(d):
-                self.go("fahrzeuge")
+        if not f:
+            return
+        from . import excelimport, finanzimport
+        try:
+            a, g = excelimport.lesen(f), finanzimport.lesen(f)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "Excel importieren", f"Diese Datei lässt sich nicht lesen:\n{e}")
+            return
+        autos, geld = any(a[k] for k in ("tanken", "kosten", "service")), any(g[k] for k in ("gehalt", "grund", "posten"))
+        if geld and self.dialog(DG.FinanzImportDialog(self, g)):
+            self.go("fixkosten")
+        if (autos or not geld) and self.dialog(D.ImportDialog(self, a)):
+            self.go("fahrzeuge")
 
     def exportieren(self):
         f, _ = QFileDialog.getSaveFileName(self, "Exportieren", f"Monetly {date.today():%Y-%m-%d}.xlsx", "Excel (*.xlsx)")
@@ -341,13 +394,18 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ Kurse
     def kurse_laden(self, von_hand):
         """Beim Start höchstens alle 6 Stunden, per Knopf jederzeit."""
-        r = self.db.all("SELECT id, kuerzel FROM werte WHERE archiv=0 AND kuerzel IS NOT NULL")
+        r = self.db.all("SELECT w.id, w.kuerzel, COALESCE(w.seit, date('now')) seit, MIN(k.datum) a, MAX(k.datum) b FROM werte w LEFT JOIN kurse k ON k.wert_id=w.id "
+                        "WHERE w.archiv=0 AND w.kuerzel IS NOT NULL GROUP BY w.id")
         if self._zu or self._laedt_kurse or not r:
             return
         z = self.config.get("kurse_zuletzt")
         if not von_hand and z and (datetime.now() - datetime.fromisoformat(z)).total_seconds() < 6 * 3600:
             return
-        liste = [(x["id"], x["kuerzel"]) for x in r]
+        liste = []
+        for x in r:                             # fehlende Tage nachholen: ganz am Anfang oder seit dem letzten Mal
+            anfang = (date.fromisoformat(x["seit"]) + timedelta(days=5)).isoformat()
+            ab = x["seit"] if not x["a"] or x["a"] > anfang else x["b"] if x["b"] < (date.today() - timedelta(days=1)).isoformat() else None
+            liste.append((x["id"], x["kuerzel"], ab))
         self._laedt_kurse = True
         self.statusBar().showMessage("Kurse werden geladen …")
 
@@ -356,20 +414,51 @@ class MainWindow(QMainWindow):
             if self._zu:
                 return
             gut, schlecht = erg
-            for i, k in gut.items():
-                self.db.save("werte", k, i)
+            with self.db.con:
+                for i, (k, alte) in gut.items():
+                    if self.db.one("SELECT 1 FROM werte WHERE id=?", (i,)):
+                        self.db._save("werte", k, i)
+                        for d, x in alte:
+                            R.kurs_merken(self.db, i, x, d)
+                        R.kurs_merken(self.db, i, k["kurs_eur"])
             if gut:
                 self.config.set("kurse_zuletzt", datetime.now().isoformat(timespec="seconds"))
             self.statusBar().showMessage(f"{len(gut)} Kurse aktualisiert" + (f", nicht erreichbar: {', '.join(schlecht)}" if schlecht else ""), 10000)
             if self.jetzt in ("vermoegen", "uebersicht"):
-                self.geaendert()
-            else:
-                R.verlauf_merken(self.db)
+                self.refresh()
 
         def panne(t):
             self._laedt_kurse = False
             self.statusBar().showMessage(t, 10000)
         kurse.im_hintergrund(self, lambda: kurse.alle_laden(liste), da, panne)
+
+    # ------------------------------------------------------------ Spritpreise
+    def sprit_laden(self, von_hand):
+        """Einmal am Tag eine Datei mit allen Tagespreisen. Bis der gestrige Tag da ist, höchstens alle 3 Stunden nochmal."""
+        if self._zu or self._laedt_sprit or not (von_hand or self.db.wert("SELECT COUNT(*) FROM fahrzeuge WHERE archiv=0 AND sorte<>'andere'")):
+            return
+        z = self.config.get("sprit_zuletzt")
+        neu = (self.db.wert("SELECT MAX(datum) FROM spritpreise") or "") >= (date.today() - timedelta(days=1)).isoformat()
+        if not von_hand and (neu or (z and (datetime.now() - datetime.fromisoformat(z)).total_seconds() < 3 * 3600)):
+            return
+        self._laedt_sprit = True
+        self.config.set("sprit_zuletzt", datetime.now().isoformat(timespec="seconds"))
+        if von_hand:
+            self.statusBar().showMessage("Spritpreise werden geladen …")
+
+        def da(zeilen):
+            self._laedt_sprit = False
+            if self._zu:
+                return
+            sprit.speichern(self.db, zeilen)
+            self.statusBar().showMessage(f"Spritpreise geladen, letzter Tag {max(x[0] for x in zeilen)[8:]}.{max(x[0] for x in zeilen)[5:7]}.", 8000)
+            if self.jetzt in ("sprit", "fahrzeuge"):
+                self.refresh()
+
+        def panne(_t):
+            self._laedt_sprit = False
+            self.statusBar().showMessage("Die Spritpreise sind gerade nicht erreichbar.", 10000)
+        kurse.im_hintergrund(self, sprit.laden, da, panne)
 
     # ------------------------------------------------------------ Updates
     def _update_knopf(self):

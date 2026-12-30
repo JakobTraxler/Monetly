@@ -154,6 +154,14 @@ def _zuletzt(rows):
     return lambda tag: w[max(bisect_right(d, tag) - 1, 0)] if d else None
 
 
+def eingezahlt(db, z, tg):
+    """Einstand eines Wertpapiers an jedem der Tage (Anfangsbestand plus Käufe)."""
+    seit = z["seit"] or tg[0]
+    k = [(r["datum"] or seit, r["betrag"]) for r in db.all("SELECT datum, betrag FROM buchungen WHERE wert_id=?", (z["id"],))]
+    f = _stufen(k + [(seit, z["einstand"] or 0)])
+    return [f(t) for t in tg]
+
+
 def beginn(db):
     """Ab wann es überhaupt Vermögen gibt."""
     return db.wert("SELECT MIN(d) FROM (SELECT MIN(seit) d FROM konten WHERE archiv=0 UNION ALL SELECT MIN(seit) FROM werte WHERE archiv=0 "

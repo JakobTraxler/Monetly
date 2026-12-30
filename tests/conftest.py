@@ -43,6 +43,10 @@ def fenster(tmp_path, monkeypatch):
     w.show()
     yield w
     w.close()
+    w.deleteLater()                             # sonst wird jeder weitere Test langsamer
+    from PySide6.QtCore import QCoreApplication, QEvent
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    app.processEvents()
 
 
 @pytest.fixture

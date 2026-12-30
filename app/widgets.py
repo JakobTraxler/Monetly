@@ -8,7 +8,7 @@ from PySide6.QtCore import QDate, QPointF, QRectF, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QColorDialog, QComboBox, QDateEdit, QDialog, QDialogButtonBox,
                                QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-                               QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QScrollArea, QTableWidget,
+                               QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QScrollArea, QSpinBox, QTableWidget,
                                QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
 from . import icons
@@ -16,7 +16,7 @@ from . import theme as T
 from .core import MON_KURZ, cent_lesen, euro, zahl_lesen
 
 GRUEN, ROT, BLAU, GRAU, DUNKEL = "#16a34a", "#dc2626", "#2563eb", "#6b7280", "#111827"
-FARBEN = ["#0F766E", "#16A34A", "#65A30D", "#D97706", "#EA580C", "#DC2626", "#DB2777", "#7C3AED", "#2563EB", "#0891B2", "#92400E",
+FARBEN = ["#157D83", "#16A34A", "#65A30D", "#D97706", "#EA580C", "#DC2626", "#DB2777", "#7C3AED", "#2563EB", "#0891B2", "#92400E",
           "#374151"]
 
 
@@ -170,6 +170,15 @@ def _nett(x):
     return next(f * e for f in (1, 2, 2.5, 5, 10) if x <= f * e)
 
 
+def nette_schritte(lo, hi):
+    """Achsenwerte mit runden Abständen, die lo und hi einschließen."""
+    import math
+    schritt = _nett((hi - lo) / 4 or abs(hi) / 4 or 1)
+    a, b = math.floor(lo / schritt), math.ceil(hi / schritt)
+    b = max(b, a + 1)
+    return [i * schritt for i in range(a, b + 1)]
+
+
 class Diagramm(QWidget):
     """Balken je Gruppe und/oder Linien. reihen: [(name, farbe, [werte|None], 'balken'|'linie')]."""
 
@@ -208,12 +217,9 @@ class Diagramm(QWidget):
         lo, hi = min(werte), max(werte)
         if hat_balken:
             lo, hi = min(lo, 0), max(hi, 0)
-        schritt = _nett((hi - lo) / 4 or abs(hi) / 4 or 1)
         import math
-        lo, hi = math.floor(lo / schritt) * schritt, math.ceil(hi / schritt) * schritt
-        if hi == lo:
-            hi = lo + schritt
-        achse = [lo + i * schritt for i in range(round((hi - lo) / schritt) + 1)]
+        achse = nette_schritte(lo, hi)
+        lo, hi = achse[0], achse[-1]
         links = max(fm.horizontalAdvance(self.fmt(a)) for a in achse) + 10
         r = QRectF(links, 26, self.width() - links - 4, self.height() - 48)
 
@@ -489,6 +495,134 @@ class DatumFeld(QWidget):
         return None if self.ohne.isChecked() else self.d.date().toString("yyyy-MM-dd")
 
 
+class RhythmusFeld(QWidget):
+    """„alle [n] [Tage|Wochen|Monate|Jahre]“, dazu die üblichen Rhythmen zum Anklicken."""
+    geaendert = Signal()
+    UEBLICH = [("monatlich", 1, "monat"), ("alle 2 Wochen", 2, "woche"), ("vierteljährlich", 3, "monat"), ("halbjährlich", 6, "monat"), ("jährlich", 1, "jahr")]
+
+    def __init__(self, n=1, einheit="monat"):
+        super().__init__()
+        from .core import EINHEITEN
+        h = QHBoxLayout(self)
+        h.setContentsMargins(0, 0, 0, 0)
+        self.wahl = QComboBox()
+        for t, a, e in self.UEBLICH:
+            self.wahl.addItem(t, f"{a} {e}")
+        self.wahl.addItem("anderer Rhythmus …", None)
+        self.n = QSpinBox()
+        self.n.setRange(1, 999)
+        self.n.setPrefix("alle ")
+        self.e = QComboBox()
+        for k, (_ein, viele) in EINHEITEN.items():
+            self.e.addItem(viele, k)
+        for w, x in ((self.wahl, 2), (self.n, 1), (self.e, 1)):
+            h.addWidget(w, x)
+        self.setzen(n, einheit)
+        self.wahl.currentIndexChanged.connect(self._gewaehlt)
+        self.n.valueChanged.connect(lambda _: self.geaendert.emit())
+        self.e.currentIndexChanged.connect(lambda _: self.geaendert.emit())
+
+    def setzen(self, n, einheit):
+        if (n, einheit) == (12, "monat"):
+            n, einheit = 1, "jahr"
+        self.n.setValue(n)
+        self.e.setCurrentIndex(self.e.findData(einheit))
+        i = self.wahl.findData(f"{n} {einheit}")
+        self.wahl.setCurrentIndex(i if i >= 0 else self.wahl.count() - 1)
+        self._sicht()
+
+    def _sicht(self):
+        frei = self.wahl.currentData() is None
+        self.n.setVisible(frei)
+        self.e.setVisible(frei)
+
+    def _gewaehlt(self, _):
+        if self.wahl.currentData():
+            n, e = self.wahl.currentData().split()
+            self.n.setValue(int(n))
+            self.e.setCurrentIndex(self.e.findData(e))
+        self._sicht()
+        self.geaendert.emit()
+
+    def wert(self):
+        return dict(rhythmus=self.n.value(), einheit=self.e.currentData())
+
+
+class MitzahlerFeld(QWidget):
+    """Wer zahlt mit? Zeilen aus Name und Betrag. mit_zeitraum: Betrag darf pro Zahlung, Monat oder Jahr angegeben werden."""
+    geaendert = Signal()
+
+    def __init__(self, db, zeilen=(), mit_zeitraum=False):
+        super().__init__()
+        self.db, self.mit_zeitraum, self.zeilen = db, mit_zeitraum, []
+        self.v = QVBoxLayout(self)
+        self.v.setContentsMargins(0, 0, 0, 0)
+        self.v.setSpacing(6)
+        self.b = knopf("Person hinzufügen", lambda: self.dazu(), "plus")
+        self.v.addWidget(self.b, 0, Qt.AlignLeft)
+        for n, b in zeilen:
+            self.dazu(n, b, False)
+
+    def dazu(self, name="", betrag=None, fokus=True):
+        w = QWidget()
+        h = QHBoxLayout(w)
+        h.setContentsMargins(0, 0, 0, 0)
+        n = QComboBox()
+        n.setEditable(True)
+        n.addItems([r["name"] for r in self.db.all("SELECT name FROM personen ORDER BY name COLLATE NOCASE")])
+        n.setCurrentText(name)
+        n.lineEdit().setPlaceholderText("Name")
+        g = GeldFeld(betrag)
+        z = QComboBox()
+        for t, k in (("pro Zahlung", None), ("pro Monat", 12), ("pro Jahr", 1)):
+            z.addItem(t, k)
+        z.setVisible(self.mit_zeitraum)
+        x = QToolButton()
+        x.setObjectName("iconBtn")
+        x.setIcon(icons.icon("papierkorb", GRAU, 16))
+        x.setToolTip("Person entfernen")
+        for a, s in ((n, 3), (g, 2), (z, 2), (x, 0)):
+            h.addWidget(a, s)
+        zeile = (w, n, g, z)
+        self.zeilen.append(zeile)
+        self.v.insertWidget(self.v.count() - 1, w)
+
+        def weg():
+            self.zeilen.remove(zeile)
+            w.hide()
+            w.deleteLater()
+            self.geaendert.emit()
+        x.clicked.connect(lambda *_: weg())
+        n.currentTextChanged.connect(lambda _: self.geaendert.emit())
+        g.textChanged.connect(lambda _: self.geaendert.emit())
+        z.currentIndexChanged.connect(lambda _: self.geaendert.emit())
+        if fokus:
+            n.setFocus()
+            self.geaendert.emit()
+
+    def wert(self, mal_im_jahr=None):
+        """[(name, cent pro Zahlung)]; leere Zeilen zählen nicht. ValueError bei halben Angaben."""
+        out = {}
+        for _w, n, g, z in self.zeilen:
+            name, c = n.currentText().strip(), g.cent()
+            if not name and not c:
+                continue
+            if not name or not c or c < 0:
+                raise ValueError("Bei „Wer zahlt mit?“ fehlt ein Name oder ein Betrag.")
+            if z.currentData() and mal_im_jahr:
+                c = round(c * z.currentData() / mal_im_jahr)
+            if name.lower() in (x.lower() for x in out):
+                raise ValueError(f"„{name}“ steht zweimal bei „Wer zahlt mit?“.")
+            out[name] = c
+        return list(out.items())
+
+    def summe(self, mal_im_jahr=None):
+        try:
+            return sum(c for _n, c in self.wert(mal_im_jahr))
+        except ValueError:
+            return 0
+
+
 def auswahl(eintraege, wert=None, leer=None):
     """Dropdown aus [(id, name, symbol, farbe)]."""
     c = QComboBox()
@@ -712,7 +846,7 @@ def farbpunkt(farbe, groesse=22):
 
 
 # ---------------------------------------------------------------- Belege und Fotos
-DATEIFILTER = "Belege und Fotos (*.pdf *.jpg *.jpeg *.png *.webp *.heic *.tif *.tiff *.bmp *.docx *.xlsx *.txt);;Alle Dateien (*)"
+DATEIFILTER = "Belege und Fotos (*.pdf *.jpg *.jpeg *.png *.webp *.heic *.heif *.tif *.tiff *.bmp *.docx *.xlsx *.txt);;Alle Dateien (*)"
 
 
 class DateienFeld(QFrame):
@@ -792,8 +926,12 @@ class DateienFeld(QFrame):
 
 def vorschau(pfad, groesse=40):
     from PySide6.QtGui import QIcon, QImageReader, QPixmap
-    from .core import BILDENDUNGEN
-    if Path(pfad).suffix.lower() in BILDENDUNGEN:
+    from .core import BILDENDUNGEN, HEIC, heic_lesen
+    if Path(pfad).suffix.lower() in HEIC:
+        b = heic_lesen(pfad)
+        if b is not None:
+            return QIcon(QPixmap.fromImage(b.scaled(groesse * 2, groesse * 2, Qt.KeepAspectRatio, Qt.SmoothTransformation)))
+    elif Path(pfad).suffix.lower() in BILDENDUNGEN:
         r = QImageReader(str(pfad))
         r.setAutoTransform(True)
         s = r.size()

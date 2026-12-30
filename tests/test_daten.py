@@ -119,7 +119,64 @@ def test_kurse(monkeypatch):
     assert kurse.treffer({"quotes": [{"symbol": "X.VI", "shortname": "X AG", "exchDisp": "Vienna", "quoteType": "EQUITY"}, {"name": "ohne"}]}) == [
         dict(kuerzel="X.VI", name="X AG", boerse="Vienna", typ="Aktie")]
     monkeypatch.setattr(kurse, "kurs", lambda s: 1 / 0 if s == "B" else dict(kurs_eur=1.0))
-    assert kurse.alle_laden([(1, "A"), (2, "B")]) == ({1: dict(kurs_eur=1.0)}, ["B"])
+    monkeypatch.setattr(kurse, "historie", lambda s, ab: [(ab, 1.0)])
+    assert kurse.alle_laden([(1, "A", None), (2, "B", None), (3, "C", "2026-01-01")]) == (
+        {1: (dict(kurs_eur=1.0), []), 3: (dict(kurs_eur=1.0), [("2026-01-01", 1.0)])}, ["B"])
+    w, h = kurse.historie_auswerten({"chart": {"result": [{"meta": {"currency": "GBp"}, "timestamp": [1767052800, 1767139200],
+                                                          "indicators": {"quote": [{"close": [200.0, None]}]}}]}})
+    assert w == "GBP" and [x for _d, x in h] == [2.0]
+    assert kurse.umrechnen([("2026-01-03", 10), ("2026-01-05", 10)], [("2026-01-02", 0.9), ("2026-01-05", 0.8)]) == [("2026-01-03", 9.0), ("2026-01-05", 8.0)]
+    assert kurse.ist_isin("IE00B4L5Y983") and kurse.ist_isin("at0000937503") and not kurse.ist_isin("IE00B4L5Y984")
+
+
+def test_spritpreise(db):
+    from app import sprit
+    kopf = "datum,kraftstoff,gebiet,median_eur,min_eur,max_eur,tankstellen\n"
+    z = sprit.lesen(kopf + "2026-03-09,diesel,Oberösterreich,1.858,1.736,1.883,28\nkaputt,diesel,Wien,1,1,1,1\n2026-03-09,gas,Wien,1.1,1.0,1.2,3\n")
+    assert z == [("2026-03-09", "diesel", "Oberösterreich", 1858, 1736, 1883)]
+    sprit.speichern(db, z)
+    sprit.speichern(db, z)
+    assert db.wert("SELECT COUNT(*) FROM spritpreise") == 1
+    with pytest.raises(ValueError):
+        sprit.lesen("<html>Fehler</html>")
+
+
+def test_finanz_excel(db, tmp_path):
+    """Aufbau wie eine typische private Finanz-Excel, alle Werte erfunden."""
+    from datetime import date
+    from openpyxl import Workbook
+    from app import finanzimport as F
+    from app import rechnen as R
+    wb = Workbook()
+    g = wb.active
+    g.append([])
+    g.append(["Datum", "Brutto", "Netto", "Abgaben", "Prozent", "Notiz"])
+    g.append([date(2026, 1, 31), 1000, 800, 200, 20, None])
+    g.append([date(2026, 6, 30), 1000, 900, 100, 10, "Urlaubsgeld"])
+    f = wb.create_sheet("Fix")
+    for z, (a, b) in {5: ("Fix Kosten Monat", None), 6: ("Jährliche Kosten", 10), 7: ("Wohnung Musterhaus", 100), 8: ("Musikabo", 10), 9: ("Essen", 50)}.items():
+        f.cell(z, 1, a), f.cell(z, 2, b)
+    for z, (a, b) in {5: ("Fix Kosten Jahr", None), 7: ("Verein (April)", 60), 8: ("Reifen", 120)}.items():
+        f.cell(z, 5, a), f.cell(z, 6, b)
+    for z, (a, b) in {5: ("Einnahmen", None), 7: ("Gehalt", 800), 8: ("Miete", 40), 9: ("Musikabo", 3)}.items():
+        f.cell(z, 9, a), f.cell(z, 10, b)
+    for z, (a, b) in {5: ("Bleibt Über", None), 7: ("Fixkosten", 1), 8: ("Urlaub", 30)}.items():
+        f.cell(z, 12, a), f.cell(z, 13, b)
+    for z, (a, b) in {15: ("Test Konto", None), 17: ("Name", "Wert"), 18: ("Musikabo", 10), 19: ("Reserve", 5)}.items():
+        f.cell(z, 9, a), f.cell(z, 10, b)
+    wb.save(tmp_path / "g.xlsx")
+    d = F.lesen(tmp_path / "g.xlsx")
+    p = {(x["art"], x["name"]): x for x in d["posten"]}
+    assert ("fix", "Jährliche Kosten") not in p and p["fix", "Verein"]["monat"] == 4 and p["budget", "Essen"]["ziel"] == "Lebensmittel"
+    assert p["mitzahler", "Miete"]["ziel"] == "Wohnung Musterhaus" and p["fix", "Musikabo"]["konto"] == "Test Konto"
+    assert not p["sparen", "Reserve"]["an"] and p["sparen", "Urlaub"]["an"]
+    F.uebernehmen(db, d, date(2026, 12, 30))
+    assert [r["sonder"] for r in db.all("SELECT sonder FROM buchungen ORDER BY datum")] == [0, 1] and R.summen(db, 2026)["einnahmen"] == 170000
+    fx = {r["name"]: r for r in db.all("SELECT * FROM fixkosten")}
+    assert fx["Wohnung Musterhaus"]["anteil"] == 6000 and fx["Verein"]["naechste"] == "2027-04-01" and fx["Verein"]["einheit"] == "jahr"
+    n = db.wert("SELECT COUNT(*) FROM fixkosten") + db.wert("SELECT COUNT(*) FROM buchungen")
+    F.uebernehmen(db, F.lesen(tmp_path / "g.xlsx"), date(2026, 12, 30))
+    assert n == db.wert("SELECT COUNT(*) FROM fixkosten") + db.wert("SELECT COUNT(*) FROM buchungen")
 
 
 def test_uebernahme_aus_0_1(tmp_path):

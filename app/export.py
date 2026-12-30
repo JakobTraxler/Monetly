@@ -2,7 +2,7 @@
 from datetime import date
 
 from . import rechnen as R
-from .core import ARTEN, WERTARTEN
+from .core import ARTEN, REPARATURARTEN, WERTARTEN
 
 
 def excel(db, pfad):
@@ -20,7 +20,7 @@ def excel(db, pfad):
         ws.append(kopf)
         for c in ws[1]:
             c.font = Font(bold=True, color="FFFFFF")
-            c.fill = PatternFill("solid", fgColor="0F766E")
+            c.fill = PatternFill("solid", fgColor="157D83")
         for z in zeilen:
             ws.append(z)
             for c in ws[ws.max_row]:
@@ -36,12 +36,13 @@ def excel(db, pfad):
         ws.auto_filter.ref = ws.dimensions
 
     e, d = '#,##0.00 "€"', "dd.mm.yyyy"
-    blatt("Buchungen", ["Datum", "Art", "Bezeichnung", "Kategorie", "Betrag", "Mein Anteil", "Konto", "Auf Konto", "Fahrzeug", "km-Stand", "Sparziel", "Notiz"],
+    blatt("Buchungen", ["Datum", "Art", "Bezeichnung", "Kategorie", "Betrag", "Mein Anteil", "Konto", "Auf Konto", "Fahrzeug", "km-Stand", "Sparziel", "Notiz", "Stichwörter", "Brutto", "Gemeinsam mit", "Wertpapier", "Stück"],
           [[tag(r["datum"]), ARTEN[r["art"]], r["text"], r["kat"], r["betrag"] / 100, r["anteil"] / 100 if r["anteil"] is not None else None, r["konto"], r["ziel"],
-            r["fz"], r["km"], r["sz"], r["notiz"]] for r in db.all("""SELECT b.*, k.name kat, o.name konto, z.name ziel, f.name fz, s.name sz FROM buchungen b
+            r["fz"], r["km"], r["sz"], r["notiz"], r["stichworte"], r["brutto"] / 100 if r["brutto"] else None, r["gr"], r["wp"], r["stueck"]] for r in db.all("""SELECT b.*, k.name kat, o.name konto, z.name ziel, f.name fz, s.name sz, g.name gr, w.name wp FROM buchungen b
               LEFT JOIN kategorien k ON k.id=b.kategorie_id LEFT JOIN konten o ON o.id=b.konto_id LEFT JOIN konten z ON z.id=b.ziel_konto_id
-              LEFT JOIN fahrzeuge f ON f.id=b.fahrzeug_id LEFT JOIN sparziele s ON s.id=b.sparziel_id ORDER BY b.datum, b.id""")],
-          [d, None, None, None, e, e, None, None, None, "#,##0", None, None])
+              LEFT JOIN fahrzeuge f ON f.id=b.fahrzeug_id LEFT JOIN sparziele s ON s.id=b.sparziel_id
+              LEFT JOIN gruppen g ON g.id=b.gruppe_id LEFT JOIN werte w ON w.id=b.wert_id ORDER BY b.datum, b.id""")],
+          [d, None, None, None, e, e, None, None, None, "#,##0", None, None, None, e, None, None, "0.######"])
     tank = []
     for f in db.all("SELECT * FROM fahrzeuge ORDER BY name"):
         for r in R.tankliste(db, f["id"]):
@@ -49,16 +50,27 @@ def excel(db, pfad):
                          "ja" if r["voll"] else "nein", r["betreiber"], r["ort"], r["land"], r["notiz"]])
     blatt("Tanken", ["Fahrzeug", "Datum", "km-Stand", "km gefahren", "Liter", "Preis/l", "Betrag", "l/100km", "Voll", "Betreiber", "Ort", "Land", "Notiz"], tank,
           [None, d, "#,##0", "#,##0", "0.00", "0.000", e, "0.00", None, None, None, None, None])
-    blatt("Service", ["Fahrzeug", "Arbeit", "Datum", "km-Stand", "Intervall km", "Intervall Monate", "Fällig bei", "Fällig am", "Notiz"],
-          [[r["fahrzeug"], r["arbeit"], tag(r["datum"]), r["km"], r["intervall_km"], r["intervall_monate"], r["bei_km"], tag(r["bei_datum"]), r["notiz"]]
-           for r in R.service_stand(db)], [None, None, d, "#,##0", "#,##0", None, "#,##0", d, None])
-    blatt("Fixkosten", ["Name", "Art", "Betrag", "alle Monate", "Pro Monat", "Nächste Zahlung", "Endet", "Notiz"],
-          [[r["name"], ARTEN[r["art"]], r["betrag"] / 100, r["rhythmus"], R.pro_monat(r) / 100, tag(r["naechste"]), tag(r["ende"]), r["notiz"]]
-           for r in db.all("SELECT * FROM fixkosten ORDER BY name")], [None, None, e, None, e, d, d, None])
-    werte = [[k["name"], "Konto", None, None, R.kontostand(db, k["id"]) / 100, None, None] for k in db.all("SELECT * FROM konten WHERE archiv=0")]
+    rep = []
+    for r in db.all("""SELECT r.*, f.name fz, (SELECT SUM(betrag) FROM buchungen WHERE reparatur_id=r.id) summe FROM reparaturen r JOIN fahrzeuge f ON f.id=r.fahrzeug_id
+                       ORDER BY f.name, r.datum, r.id"""):
+        kopf = [r["fz"], r["name"], REPARATURARTEN[r["art"]][0], r["status"], tag(r["datum"]), r["km"], r["summe"] / 100 if r["summe"] else None, r["notiz"]]
+        teile = db.all("SELECT * FROM teile WHERE reparatur_id=? ORDER BY id", (r["id"],)) or [None]
+        for i, t in enumerate(teile):           # Gesamtpreis nur in der ersten Zeile, damit eine Summe in Excel stimmt
+            rep.append((kopf if not i else kopf[:6] + [None, None]) + ([t["name"], t["menge"], t["preis"] / 100 if t["preis"] is not None else None, t["nummer"], t["haendler"],
+                                                                       t["intervall_km"], t["intervall_monate"]] if t else [None] * 7))
+    blatt("Reparaturen und Service", ["Fahrzeug", "Name", "Art", "Status", "Datum", "km-Stand", "Gesamtpreis", "Notiz", "Teil oder Arbeit", "Menge", "Preis", "Teilenummer", "Händler",
+                                      "Wieder nach km", "Wieder nach Monaten"], rep, [None, None, None, None, d, "#,##0", e, None, None, None, e, None, None, "#,##0", None])
+    blatt("Regelmäßiges", ["Name", "Art", "Betrag", "Mein Anteil", "Wie oft", "Pro Monat", "Nächstes Mal", "Endet", "Notiz"],
+          [[r["name"], {"ausgabe": "Fixkosten", "sparen": "Sparrate", "einnahme": "Einkommen"}[r["art"]], r["betrag"] / 100, r["anteil"] / 100 if r["anteil"] is not None else None,
+            R.rhythmus_text(r["rhythmus"], r["einheit"]), R.pro_monat(r) / 100, tag(r["naechste"]), tag(r["ende"]), r["notiz"]]
+           for r in db.all("SELECT * FROM fixkosten ORDER BY art, name")], [None, None, e, e, None, e, d, d, None])
+    blatt("Mitzahler", ["Name", "Pro Monat", "Offen", "Seit", "Bisher bezahlt"], [[p["name"], p["monat"] / 100, p["offen"] / 100, tag(p["seit"]), p["gezahlt"] / 100] for p in R.personen_stand(db)],
+          [None, e, e, d, e])
+    werte = [[k["name"], "Konto", None, None, R.kontostand(db, k["id"]) / 100, None, None, None] for k in db.all("SELECT * FROM konten WHERE archiv=0")]
     for z in db.all("SELECT * FROM werte WHERE archiv=0"):
-        w = R.wert_von(z)
-        werte.append([z["name"], WERTARTEN[z["art"]][0], z["menge"], z["kurs_eur"], None if w is None else (-w if z["art"] == "schuld" else w) / 100,
-                      z["einstand"] / 100 if z["einstand"] else None, tag(z["kurs_zeit"])])
-    blatt("Vermögen", ["Name", "Art", "Stück", "Kurs", "Wert", "Bezahlt", "Kurs vom"], werte, [None, None, "0.######", e, e, e, d])
+        w = R.wert_von(db, z)
+        m, ein = R.bestand(db, z) if z["menge"] is not None else (None, None)
+        werte.append([z["name"], WERTARTEN[z["art"]][0], m, z["kurs_eur"], None if w is None else (-w if z["art"] == "schuld" else w) / 100,
+                      ein / 100 if ein else None, tag(z["kurs_zeit"]), z["isin"]])
+    blatt("Vermögen", ["Name", "Art", "Stück", "Kurs", "Wert", "Bezahlt", "Kurs vom", "ISIN"], werte, [None, None, "0.######", e, e, e, d, None])
     wb.save(pfad)
