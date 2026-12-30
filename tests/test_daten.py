@@ -120,3 +120,44 @@ def test_kurse(monkeypatch):
         dict(kuerzel="X.VI", name="X AG", boerse="Vienna", typ="Aktie")]
     monkeypatch.setattr(kurse, "kurs", lambda s: 1 / 0 if s == "B" else dict(kurs_eur=1.0))
     assert kurse.alle_laden([(1, "A"), (2, "B")]) == ({1: dict(kurs_eur=1.0)}, ["B"])
+
+
+def test_uebernahme_aus_0_1(tmp_path):
+    """Datenbank aus Version 0.1: nichts geht verloren, Service wird zu Reparaturen, vorher gibt es eine Kopie."""
+    import sqlite3
+    from app import rechnen as R
+    from app.core import MIGRATIONEN, START_KATEGORIEN, Database
+    (tmp_path / "d").mkdir()
+    c = sqlite3.connect(tmp_path / "d" / "daten.db")
+    c.executescript(MIGRATIONEN[0] + ";PRAGMA user_version=1;")
+    c.executemany("INSERT INTO kategorien(name,art,symbol,farbe) VALUES(?,?,?,?)", START_KATEGORIEN + [("Fahrzeug: Fixkosten", "ausgabe", "schild", "#1d4ed8")])
+    c.executescript("""
+        INSERT INTO fahrzeuge(id,name) VALUES(1,'A');
+        INSERT INTO konten(id,name,start) VALUES(1,'Giro',1000);
+        INSERT INTO buchungen(id,art,datum,betrag,text,fahrzeug_id,km,kategorie_id) VALUES
+          (1,'ausgabe','2026-05-01',5000,'Bremsen',1,900,(SELECT id FROM kategorien WHERE name='Fahrzeug: Reparatur')),
+          (2,'ausgabe',NULL,3000,'Ölservice',1,NULL,(SELECT id FROM kategorien WHERE name='Fahrzeug: Wartung')),
+          (3,'ausgabe',NULL,700,'Matte',1,NULL,(SELECT id FROM kategorien WHERE name='Fahrzeug: Zubehör')),
+          (4,'ausgabe','2026-06-01',6000,'Tanken A',1,1000,(SELECT id FROM kategorien WHERE name='Sprit'));
+        INSERT INTO tankungen(buchung_id,fahrzeug_id,km,ml,preis) VALUES(4,1,1000,40000,1500);
+        INSERT INTO service(id,fahrzeug_id,buchung_id,arbeit,km,intervall_km) VALUES(1,1,2,'Ölservice',800,15000);
+        INSERT INTO service(id,fahrzeug_id,arbeit,datum) VALUES(2,1,'Zahnriemen','2026-04-01');
+        INSERT INTO dateien(name,pfad,service_id) VALUES('a','a',2);
+        INSERT INTO dateien(name,pfad,buchung_id) VALUES('b','b',1);
+        INSERT INTO fixkosten(name,betrag,rhythmus,naechste,tag) VALUES('Abo',999,12,'2027-01-05',5);
+        INSERT INTO werte(name,art,menge,kurs_eur) VALUES('ETF','etf',2,50);""")
+    c.close()
+    d = Database(tmp_path / "d")
+    assert (tmp_path / "d" / "daten.db.vor-schritt-2").exists()
+    assert d.wert("SELECT SUM(betrag) FROM buchungen") == 14700 and R.fahrzeug_werte(d, 1)["gesamt"] == 14700
+    r = {x["name"]: x for x in d.all("SELECT * FROM reparaturen")}
+    assert set(r) == {"Bremsen", "Ölservice", "Zahnriemen"} and r["Ölservice"]["art"] == "service"
+    t = {x["name"]: x for x in d.all("SELECT * FROM teile")}
+    assert t["Ölservice"]["intervall_km"] == 15000 and t["Ölservice"]["reparatur_id"] == r["Ölservice"]["id"]
+    assert d.wert("SELECT reparatur_id FROM dateien WHERE name='a'") == r["Zahnriemen"]["id"]
+    assert R.rhythmus_text(*d.one("SELECT rhythmus, einheit FROM fixkosten")) == "jährlich"
+    assert R.vermoegen(d)["gesamt"] == 11000 and d.wert("SELECT COUNT(*) FROM kurse") == 1
+    assert d.con.execute("PRAGMA foreign_keys").fetchone()[0] == 1 and d.con.execute("PRAGMA foreign_key_check").fetchall() == []
+    d.reparatur_loeschen([r["Bremsen"]["id"]])
+    assert d.wert("SELECT COUNT(*) FROM buchungen") == 3 and d.wert("SELECT COUNT(*) FROM dateien") == 1
+    d.close()

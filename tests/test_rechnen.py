@@ -71,7 +71,7 @@ def test_km_problem(db, auto, tanke):
 
 
 def fix(db, **k):
-    return db.save("fixkosten", dict(dict(name="Miete", betrag=80000, rhythmus=1, naechste="2026-01-31", tag=31), **k))
+    return db.save("fixkosten", dict(dict(name="Miete", betrag=80000, rhythmus=1, einheit="monat", naechste="2026-01-31", tag=31), **k))
 
 
 def test_fixkosten_faellig_und_monatsende(db):
@@ -84,38 +84,182 @@ def test_fixkosten_faellig_und_monatsende(db):
     assert db.wert("SELECT SUM(betrag) FROM buchungen") == 270000 and db.wert("SELECT SUM(anteil) FROM buchungen") == 135000
 
 
-def test_fixkosten_ende_und_monatlich_umgerechnet(db):
-    fix(db, rhythmus=12, betrag=12000, ende="2026-06-30", naechste="2026-01-15", tag=15)
-    assert len(R.faellige(db, "2028-01-01")) == 1
-    assert R.pro_monat(db.one("SELECT * FROM fixkosten")) == 1000
+def test_freier_rhythmus(db):
+    i = fix(db, betrag=1000, rhythmus=2, einheit="woche", naechste="2026-01-02", tag=2)
+    z = db.one("SELECT * FROM fixkosten WHERE id=?", (i,))
+    assert R.pro_monat(z) == 2174                              # nicht 2000: 26 × im Jahr
+    assert [d for _f, d in R.faellige(db, "2026-01-31")] == ["2026-01-02", "2026-01-16", "2026-01-30"]
+    fix(db, betrag=12000, rhythmus=1, einheit="jahr", naechste="2026-01-15", tag=15, ende="2026-06-30")
+    assert R.pro_monat(db.one("SELECT * FROM fixkosten WHERE einheit='jahr'")) == 1000
+    assert len([1 for f, _d in R.faellige(db, "2028-01-01") if f["einheit"] == "jahr"]) == 1
+    assert (R.rhythmus_text(12, "monat"), R.rhythmus_text(2, "woche")) == ("jährlich", "alle 2 Wochen")
+    db.save("fixkosten", dict(pause=1), i)
+    assert not [1 for f, _d in R.faellige(db, "2028-01-01") if f["id"] == i]
 
 
-def test_service_stufen(db, auto, tanke):
-    tanke("2026-06-01", 100000, 40)
+def test_mitzahler(db):
+    i = fix(db, name="Abo", betrag=2000, naechste="2026-01-05", tag=5, anteil=1300)
+    with db.con:
+        for n, b in (("Anna", 300), ("Ben", 400)):
+            db.con.execute("INSERT INTO fix_mitzahler VALUES(?,?,?)", (i, R.person(db, n), b))
+    for z, d in R.faellige(db, "2026-03-31"):
+        R.fix_buchen(db, z, d)
+    assert R.summen(db, 2026)["ausgaben"] == 3900 and R.summen(db, 2026)["einnahmen"] == 0
+    db.save("zahlungen", dict(person_id=1, datum="2026-02-01", betrag=450))
+    anna, ben = R.personen_stand(db)
+    assert (anna["offen"], anna["seit"], anna["monat"]) == (450, "2026-02-05", 300) and (ben["offen"], ben["seit"]) == (1200, "2026-01-05")
+    z = db.one("SELECT * FROM fixkosten")
+    R.fix_buchen(db, z, "2026-04-05", 2200)                    # teurer: Mitzahler zahlen gleich viel, ich mehr
+    assert db.wert("SELECT anteil FROM buchungen ORDER BY id DESC") == 1500
 
-    def s(**k):
-        return db.save("service", dict(dict(fahrzeug_id=auto, arbeit="Öl", km=90000, datum="2026-01-01"), **k))
-    a = s(intervall_km=9000)
-    b = s(arbeit="Pickerl", intervall_monate=12)
-    c = s(arbeit="Filter", intervall_km=10500)
-    r = {x["id"]: x for x in R.service_stand(db, auto, "2026-06-01")}
-    assert (r[a]["stufe"], r[a]["noch_km"], r[b]["stufe"], r[c]["stufe"]) == ("faellig", -1000, "ok", "bald")
-    d = s(arbeit="öl ", km=99900, datum="2026-06-01", intervall_km=15000)
-    r = {x["id"]: x for x in R.service_stand(db, auto, "2026-06-01")}
-    assert r[a]["ueberholt"] and r[a]["stufe"] == "" and r[d]["stufe"] == "ok"
+
+def test_sparrate_auf_konto_und_abschoepfen(db):
+    g, u = db.save("konten", dict(name="Giro", start=100000)), db.save("konten", dict(name="Urlaub", start=0))
+    fix(db, name="Urlaub", art="sparen", betrag=30000, naechste="2026-01-01", tag=1, konto_id=g, ziel_konto_id=u, auto=1)
+    assert R.automatisch_buchen(db, "2026-02-15") == [("Urlaub", "2026-01-01"), ("Urlaub", "2026-02-01")]
+    assert (R.kontostand(db, g), R.kontostand(db, u), R.kontostand(db, u, "2026-01-15")) == (40000, 60000, 30000)
+    buch(db, "ausgabe", 45000, "2026-03-01", konto_id=u, erspart=1)
+    s = R.summen(db, 2026, 3)
+    assert s["ausgaben"] == 45000 and s["uebrig"] == 0          # belastet den Monat nicht
+    assert R.abgleichen(db, u, 15100, "2026-03-31") == 100 and R.kontostand(db, u) == 15100
+
+
+def test_sparrate_in_etf(db):
+    g = db.save("konten", dict(name="Giro", start=300000, seit="2026-01-01"))
+    w = db.save("werte", dict(name="ETF", art="etf", menge=50, einstand=600000, kurs_eur=140.0, seit="2026-01-01"))
+    with db.con:
+        R.kurs_merken(db, w, 100.0, "2026-01-01")
+        R.kurs_merken(db, w, 140.0, "2026-01-05")
+    vor = R.vermoegen(db)["gesamt"]
+    fix(db, name="ETF-Rate", art="sparen", betrag=70000, naechste="2026-01-05", tag=5, konto_id=g, wert_id=w)
+    i = R.fix_buchen(db, *R.faellige(db, "2026-01-05")[0])
+    z = db.one("SELECT * FROM werte")
+    assert R.bestand(db, z) == (55, 670000) and R.wert_von(db, z) == 770000
+    assert R.vermoegen(db)["gesamt"] == vor == 1000000           # Geld wechselt nur den Platz
+    v = R.verlauf(db, "2026-01-01", "2026-01-06")
+    assert v["gesamt"][0] == 800000 and v["gesamt"][-1] == 1000000 and (v["kursgewinn"], v["geld"]) == (200000, 0)
+    assert R.nachkauf(db, w, 11, 0, True) is None and R.bestand(db, db.one("SELECT * FROM werte")) == (44, 536000)
+    assert R.nachkauf(db, w, 45, 0, True)
+    db.buchung_loeschen([i])                                    # Löschen nimmt auch die Stücke zurück
+    assert R.bestand(db, db.one("SELECT * FROM werte"))[0] == 39
+
+
+def test_etf_ohne_kurs_bleibt_faellig(db):
+    w = db.save("werte", dict(name="ETF", art="etf", menge=0))
+    fix(db, name="Rate", art="sparen", naechste="2026-01-05", tag=5, wert_id=w, auto=1)
+    assert R.automatisch_buchen(db, "2026-02-10") == [] and len(R.faellige(db, "2026-02-10")) == 2
+    assert R.wert_von(db, db.one("SELECT * FROM werte")) == 0
 
 
 def test_vermoegen(db):
     db.save("konten", dict(name="Giro", start=100000))
-    a = db.save("werte", dict(name="Aktie", art="aktie", menge=10, kurs_eur=30.5, einstand=20000))
+    db.save("werte", dict(name="Aktie", art="aktie", menge=10, kurs_eur=30.5, einstand=20000))
     db.save("werte", dict(name="Kredit", art="schuld", wert=50000))
     db.save("werte", dict(name="Ohne Kurs", art="etf", menge=1))
     v = R.vermoegen(db)
     assert (v["gesamt"], v["papiere"], v["gewinn"], v["ohne_kurs"]) == (80500, 30500, 10500, 1)
-    R.verlauf_merken(db)
-    assert db.wert("SELECT COUNT(*) FROM verlauf") == 0          # unvollständig → kein Punkt
-    assert R.nachkauf(db, a, 10, 40000) is None
-    assert R.nachkauf(db, a, 5, 0, True) is None
-    z = db.one("SELECT * FROM werte WHERE id=?", (a,))
-    assert z["menge"] == 15 and z["einstand"] == 45000
-    assert R.nachkauf(db, a, 99, 0, True)
+
+
+def test_verlauf_neuer_wert_ist_kein_gewinn(db):
+    w = db.save("werte", dict(name="A", art="aktie", menge=10, einstand=10000, kurs_eur=20.0, seit="2026-02-01"))
+    with db.con:
+        R.kurs_merken(db, w, 10.0, "2026-01-01")
+        R.kurs_merken(db, w, 20.0, "2026-01-20")
+    v = R.verlauf(db, "2026-01-01", "2026-02-10")
+    assert (v["gesamt"][0], v["gesamt"][-1], v["kursgewinn"], v["geld"]) == (0, 20000, 0, 20000)
+
+
+def test_preisverlauf(db):
+    i = fix(db)
+    with db.con:
+        R.preis_merken(db, i, 1000, "2026-01-01")
+        R.preis_merken(db, i, 1000, "2026-02-01")
+        R.preis_merken(db, i, 1200, "2026-03-01")
+    assert R.preisverlauf(db, i) == [("2026-01-01", 1000, None), ("2026-03-01", 1200, 200)]
+
+
+def test_kontenplan(db):
+    k = db.save("konten", dict(name="Giro"))
+    fix(db, konto_id=k, betrag=2000, anteil=1000)
+    fix(db, konto_id=k, betrag=12000, einheit="jahr", name="Versicherung")
+    fix(db, konto_id=k, betrag=5000, art="sparen", name="Rate")
+    (konto, summe, posten), = R.kontenplan(db)
+    assert konto["name"] == "Giro" and summe == 8000 and posten[0][0] == "Rate"      # volle Beträge, nicht nur mein Anteil
+
+
+# ---------------------------------------------------------------- Fahrzeuge
+def rep(db, fz, name="Service", teile=(), **k):
+    i = db.save("reparaturen", dict(dict(fahrzeug_id=fz, name=name, datum="2026-01-01", km=90000), **k))
+    for t in teile:
+        db.save("teile", dict(reparatur_id=i, **t))
+    return i
+
+
+def test_service_stufen(db, auto, tanke):
+    tanke("2026-06-01", 100000, 40)
+    rep(db, auto, teile=[dict(name="Öl", intervall_km=9000), dict(name="Pickerl", intervall_monate=12), dict(name="Filter", intervall_km=10500)])
+    rep(db, auto, "Geplant", [dict(name="Öl", intervall_km=1)], status="geplant", km=99999)
+    r = {x["arbeit"]: x for x in R.service_stand(db, auto, "2026-06-01")}
+    assert (r["Öl"]["stufe"], r["Öl"]["noch_km"], r["Pickerl"]["stufe"], r["Filter"]["stufe"]) == ("faellig", -1000, "ok", "bald")
+    assert R.noch_text(r["Öl"]) == "1.000 km überfällig" and R.noch_text(r["Pickerl"]) == "noch 7 Monate"
+    rep(db, auto, "Neu", [dict(name="öl ", intervall_km=15000)], km=99900, datum="2026-06-01")
+    r = R.service_stand(db, auto, "2026-06-01")
+    assert [x["stufe"] for x in r if x["arbeit"].strip().lower() == "öl"] == ["", "ok"]
+
+
+def test_ohne_datum_und_km_geht(db, auto):
+    rep(db, auto, teile=[dict(name="Öl", intervall_km=9000, intervall_monate=3)], datum=None, km=None)
+    assert R.service_stand(db)[0]["stufe"] == "" and R.hinweise(db) == []
+
+
+def test_zusammenfassen_laesst_summen_gleich(db, auto):
+    a = rep(db, auto, "Querlenker")
+    b1 = buch(db, "ausgabe", 14599, fahrzeug_id=auto, reparatur_id=a, km=90000)
+    b2 = buch(db, "ausgabe", 7300, datum=None, fahrzeug_id=auto)
+    c = rep(db, auto, "Öl", [dict(name="Öl", intervall_km=15000)], km=91000, datum="2026-02-01")
+    vor = R.fahrzeug_werte(db, auto)["gesamt"]
+    i = R.zusammenfassen(db, "Fahrwerk", [b2], [a, c])
+    assert R.fahrzeug_werte(db, auto)["gesamt"] == vor == 21899
+    r = db.one("SELECT * FROM reparaturen")
+    assert (r["id"], r["km"], r["datum"]) == (i, 91000, "2026-05-10") and db.wert("SELECT COUNT(*) FROM reparaturen") == 1
+    assert {x["reparatur_id"] for x in db.all("SELECT reparatur_id FROM buchungen")} == {i} and b1 != b2
+    assert sorted(x["name"] for x in db.all("SELECT name FROM teile")) == ["x", "x", "Öl"]
+    anderes = db.save("fahrzeuge", dict(name="B"))
+    with pytest.raises(ValueError):
+        R.zusammenfassen(db, "x", [buch(db, "ausgabe", 1, fahrzeug_id=anderes)], [i])
+
+
+def test_wechselkennzeichen_nach_km(db, auto, tanke):
+    b = db.save("fahrzeuge", dict(name="B"))
+    tanke("2026-01-01", 1000, 10)                               # A fährt schon vorher allein 3000 km …
+    tanke("2026-05-01", 4000, 10)
+    tanke("2026-12-31", 7000, 10)                               # … und 3000 km im gemeinsamen Zeitraum
+    for d, km in (("2026-05-01", 500), ("2026-12-31", 1500)):
+        db.tankung_speichern(dict(fahrzeug_id=b, datum=d, km=km, ml=1000, preis=1500, betrag=150))
+    g = db.save("gruppen", dict(name="W", wechsel=1))
+    for f in (auto, b):
+        db.run("INSERT INTO gruppe_fahrzeuge(gruppe_id,fahrzeug_id) VALUES(?,?)", (g, f))
+    assert R.anteile(db, g, "2026-06-01") == {auto: 0.75, b: 0.25}
+    buch(db, "ausgabe", 60000, gruppe_id=g, kategorie_id=db.kategorie("Versicherung"))
+    assert R.summen(db, 2026, 5)["ausgaben"] == 60000 + 1500 + 150  # nur einmal in den Ausgaben
+    assert [R.fahrzeug_werte(db, f)["gemeinsam"] for f in (auto, b)] == [45000, 15000]
+    db.run("UPDATE gruppen SET modus='prozent'")
+    db.run("UPDATE gruppe_fahrzeuge SET prozent=60 WHERE fahrzeug_id=?", (auto,))
+    assert R.anteile(db, g) == {auto: 0.6, b: 0}                # Rest bleibt beim Kennzeichen
+    db.run("UPDATE gruppen SET modus='km'")
+    assert R.anteile(db, g, "2025-06-01") == {}                 # keine km in diesem Jahr: nichts erfinden
+
+
+def test_spritvergleich(db, auto, tanke):
+    tanke("2026-05-01", 1000, 50, 1.6)
+    db.run("INSERT INTO spritpreise VALUES('2026-05-01','diesel','Oberösterreich',1650,1500,1800)")
+    t, = R.getankt_verglichen(db, "Oberösterreich")
+    assert (t["unterschied"], t["gespart"]) == (-50, 250)
+
+
+def test_jahresrueckblick(db, auto, tanke):
+    tanke("2026-01-01", 1000, 40)
+    tanke("2026-12-31", 9000, 40)
+    buch(db, "einnahme", 200000, brutto=290000)
+    r = R.jahresrueckblick(db, 2026)
+    assert (r["brutto"], r["netto"], r["fahrzeuge"][0]["km"]) == (290000, 200000, 8000)
