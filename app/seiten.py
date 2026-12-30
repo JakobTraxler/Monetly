@@ -392,10 +392,10 @@ class FixListe(Liste):
         sp = [("name", "Name", 165), zweit, ("betrag", "Betrag", 90), ("wie", "Wie oft", 115), ("monat", "Mein Teil/Monat" if art == "ausgabe" else "Pro Monat", 125),
               ("naechste", "Nächstes Mal", 112), ("konto", "Konto", 120)]
         if art == "ausgabe":
-            sp += [("mit", "Zahlt mit", 105), ("fz", "Fahrzeug", 105), ("preis", "Preisänderung", 145)]
+            sp += [("mit", "Zahlt mit", 105), ("fz", "Fahrzeug", 105), ("preis", "Preisänderung", 160)]
         sp += [("ende", "Endet", 100), ("notiz", "Notiz", 180)]
         super().__init__(seite.main.config, {"ausgabe": "fixkosten", "sparen": "sparraten", "einnahme": "einkommen_fix"}[art], sp, self._menue,
-                         versteckt=("ende", "notiz") + (("konto",) if art == "ausgabe" else ()))
+                         versteckt=("ende", "notiz") + (("konto", "fz") if art == "ausgabe" else ()))
         self.sortiere("naechste", False)
         self.geoeffnet.connect(lambda i: self.main.dialog(DG.FixDialog(self.seite, self.db, i)))
 
