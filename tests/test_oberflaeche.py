@@ -1,4 +1,6 @@
 """Fenster wirklich bedienen: ausfüllen, speichern, wieder öffnen."""
+import pytest
+
 from app import dialoge as D
 from app import dialoge_fahrzeug as DF
 from app import dialoge_geld as DG
@@ -380,18 +382,81 @@ def test_service_mappe(fenster, auto_id, tmp_path):
     assert (tmp_path / "m.pdf").stat().st_size > 3000
 
 
-def test_ki_einrichtung_ohne_download(fenster, tmp_path, monkeypatch):
+def _warte(fn, sek=5):
+    import time
+    from PySide6.QtWidgets import QApplication
+    ende = time.time() + sek
+    while time.time() < ende and not fn():
+        QApplication.processEvents()
+        time.sleep(0.01)
+    return fn()
+
+
+@pytest.fixture
+def ki_ordner(tmp_path, monkeypatch):
+    monkeypatch.setenv("MONETLY_KI_ORDNER", str(tmp_path / "ki"))
+    monkeypatch.setenv("QUITTLY_KI_ORDNER", str(tmp_path / "quittly"))
+    return tmp_path
+
+
+def test_ki_laedt_nur_auf_klick_und_im_hintergrund(fenster, ki_ordner, monkeypatch):
+    import threading
     from app import ki
     from app.einstellungen import KiDialog
-    monkeypatch.setenv("MONETLY_KI_ORDNER", str(tmp_path / "ki"))
-    assert not ki.aktiv()
+    gerufen, weiter = [], threading.Event()
+
+    def einrichten(modell, melden, abbruch):
+        gerufen.append(modell)
+        melden("Modell wird geladen: 1,0 von 2,0 GB", 0.5)
+        while not abbruch():
+            if weiter.wait(0.02):
+                raise ki.KiFehler("Keine Verbindung")
+        raise ki.Abbruch()
+    monkeypatch.setattr(ki, "einrichten", einrichten)
     d = KiDialog(fenster)
-    monkeypatch.setattr(ki, "einrichten", lambda *_a: (_ for _ in ()).throw(ki.KiFehler("Keine Verbindung")))
-    d._fortschritt("lädt", 0.5)
-    d._fertig("Keine Verbindung")
-    assert d.los.isEnabled() and "Keine" in d.text.text()
-    ki.merken(x=1)
-    assert ki.entfernen() and not ki.ordner().exists()
+    d.geht = True
+    fenster.go("einstellungen")
+    assert not gerufen and not ki.aktiv() and not ki.ordner().exists() and fenster.ki_lauf.leiste.isHidden() and "GB" in d.gross.text()
+    d._start()
+    assert _warte(lambda: d.balken.value() == 500) and not fenster.ki_lauf.leiste.isHidden() and d.zu.text() == "Im Hintergrund weiter"
+    d.reject()                                                     # Fenster zu, der Download läuft weiter
+    assert fenster.ki_lauf.laeuft and "Hintergrund" in fenster.seiten["einstellungen"].l_ki.text()
+    d = KiDialog(fenster)
+    assert "1,0 von 2,0" in d.text.text() and not d.ab.isHidden()
+    fenster.ki_lauf.abbrechen()
+    assert _warte(lambda: not fenster.ki_lauf.laeuft) and "Abgebrochen" in d.text.text() and "Nicht eingerichtet" in fenster.seiten["einstellungen"].l_ki.text()
+    weiter.set()
+    d._start()
+    assert _warte(lambda: not fenster.ki_lauf.laeuft) and "Keine Verbindung" in fenster.ki_lauf.l_text.text() and d.los.isEnabled()
+
+
+def test_ki_von_quittly_mitbenutzen(fenster, ki_ordner):
+    import json
+    import shutil
+    from app import ki
+    from app.einstellungen import KiDialog, quittly_verwenden
+    q = ki_ordner / "quittly"
+    assert ki.quittly_modell() is None
+    (q / "programm").mkdir(parents=True)
+    (q / "modelle").mkdir()
+    (q / "programm" / "ollama").write_text("x")
+    (q / "stand.json").write_text(json.dumps(dict(modell="qwen3-vl:4b-instruct")))
+    assert ki.quittly_modell() is None                             # dort noch nicht fertig geladen
+    (q / "stand.json").write_text(json.dumps(dict(modell="qwen3-vl:4b-instruct", fertig=True)))
+    fenster.go("einstellungen")
+    s = fenster.seiten["einstellungen"]
+    s._ki_stand()
+    assert not ki.aktiv() and not s.b_quittly.isHidden() and not KiDialog(fenster).quittly.isHidden()
+    vorher = {p: p.read_bytes() for p in q.rglob("*") if p.is_file()}
+    assert quittly_verwenden(fenster) and ki.aktiv() and ki.modell() == "qwen3-vl:4b-instruct" and ki.programm() == q / "programm" / "ollama"
+    s._ki_stand()
+    assert "Quittly" in s.l_ki.text() and "Mittel" in s.l_ki.text() and "Nicht mehr" in s.b_ki_weg.text()
+    s._ki_weg()
+    assert not ki.aktiv() and {p: p.read_bytes() for p in q.rglob("*") if p.is_file()} == vorher
+    ki.quittly_nutzen()
+    shutil.rmtree(q)                                               # in Quittly gelöscht
+    s._ki_stand()
+    assert not ki.aktiv() and "nicht mehr da" in s.l_ki.text()
 
 
 def test_hohes_fenster_wird_scrollbar(fenster, auto_id):

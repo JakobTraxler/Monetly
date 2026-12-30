@@ -1,7 +1,8 @@
 """Freiwillige KI: läuft nur auf diesem Computer (Ollama mit einem Bildmodell in einem eigenen Ordner, nichts wird installiert).
 
 Fotos verlassen den Computer nicht. Ins Internet geht nur der einmalige Download beim Einrichten. Die KI liest nur; nachgerechnet wird in
-belege.py, übernommen wird erst auf Klick. Aufbau und Ablauf sind aus Jakobs Quittly übernommen, Ordner und Daten sind getrennt.
+belege.py, übernommen wird erst auf Klick. Aufbau und Ablauf sind aus Jakobs Quittly übernommen. Hat Quittly auf diesem Computer schon eine KI,
+kann Monetly deren Programm und Modell mitbenutzen, ohne dort etwas zu ändern. Daten werden nie ausgetauscht.
 """
 import atexit
 import base64
@@ -65,13 +66,58 @@ def merken(**k):
     (ordner() / "stand.json").write_text(json.dumps(dict(stand(), **k), indent=1), encoding="utf-8")
 
 
+# ------------------------------------------------------------------ KI von Quittly mitbenutzen (nur lesen, nie ändern oder löschen)
+def quittly_ordner():
+    if os.environ.get("QUITTLY_KI_ORDNER"):
+        return Path(os.environ["QUITTLY_KI_ORDNER"])
+    if sys.platform == "win32":
+        return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local") / "Quittly-KI"
+    if sys.platform == "darwin":
+        return Path.home() / "Library/Application Support/Quittly-KI"
+    return Path.home() / ".local/share/quittly-ki"
+
+
+def quittly_modell():
+    """Modell der fertig eingerichteten KI von Quittly oder None"""
+    try:
+        s = json.loads((quittly_ordner() / "stand.json").read_text(encoding="utf-8"))
+        return s["modell"] if s.get("fertig") and s.get("modell") and (quittly_ordner() / "modelle").is_dir() and _programm_in(quittly_ordner()) else None
+    except (OSError, ValueError, KeyError, AttributeError):
+        return None
+
+
+def von_quittly():
+    return stand().get("quelle") == "quittly"
+
+
+def quittly_nutzen():
+    """Auf die KI von Quittly umstellen. Eine eigene von Monetly wird dabei gelöscht, das spart den Platz."""
+    if not quittly_modell():
+        raise KiFehler("Die KI von Quittly ist nicht vollständig eingerichtet.")
+    if not entfernen():
+        raise KiFehler("Die bisherige KI ließ sich nicht löschen. Starte den Computer neu und versuche es nochmal.")
+    merken(quelle="quittly", an=True)
+
+
+def quelle():
+    """Ordner, aus dem Programm und Modell kommen"""
+    return quittly_ordner() if von_quittly() else ordner()
+
+
+def modell():
+    return quittly_modell() if von_quittly() else stand().get("modell")
+
+
+def _programm_in(o):
+    return next((p for p in (o / "programm" / n for n in ("ollama.exe", "ollama", "bin/ollama")) if p.is_file()), None)
+
+
 def programm():
-    return next((p for p in (ordner() / "programm" / n for n in ("ollama.exe", "ollama", "bin/ollama")) if p.is_file()), None)
+    return _programm_in(quelle())
 
 
 def eingerichtet():
-    s = stand()
-    return bool(s.get("fertig") and s.get("modell") and programm())
+    return bool(quittly_modell()) if von_quittly() else bool(stand().get("fertig") and modell() and programm())
 
 
 def aktiv():
@@ -197,6 +243,9 @@ def einrichten(modell, melden, abbruch=lambda: False):
     """Programm und Modell laden. melden(text, anteil 0–1 oder None). Wirft KiFehler oder Abbruch."""
     o = ordner()
     o.mkdir(parents=True, exist_ok=True)
+    if von_quittly():                           # ab jetzt wieder eine eigene
+        dienst.stop()
+        merken(quelle=None, fertig=False, modell=None)
 
     def gb(x):
         return f"{x / 1e9:.1f}".replace(".", ",")
@@ -260,7 +309,7 @@ def einrichten(modell, melden, abbruch=lambda: False):
 
 
 def entfernen():
-    """Programm und Modell restlos löschen. → True, wenn der Ordner weg ist"""
+    """Eigenes Programm und Modell restlos löschen, die KI von Quittly bleibt immer. → True, wenn der Ordner weg ist"""
     dienst.stop()
     for _ in range(10):
         shutil.rmtree(ordner(), ignore_errors=True)
@@ -276,6 +325,25 @@ class Dienst:
 
     def __init__(self):
         self.p, self.port, self.sperre = None, PORT, threading.RLock()
+        self.offen, self.zuletzt = 0, 0.0
+
+    def frage(self, daten, timeout):
+        """Eine Frage stellen. Die KI von Quittly wird danach bald wieder freigegeben, damit Quittly sie ändern oder löschen kann."""
+        self.offen += 1
+        try:
+            self.start()
+            return self.ruf("/api/chat", daten, timeout)
+        finally:
+            self.offen -= 1
+            self.zuletzt = time.time()
+            if von_quittly():
+                t = threading.Timer(120, self._ruhe)
+                t.daemon = True
+                t.start()
+
+    def _ruhe(self):
+        if not self.offen and time.time() - self.zuletzt >= 119:
+            self.stop()
 
     def start(self):
         with self.sperre:
@@ -293,7 +361,7 @@ class Dienst:
                     s.bind(("127.0.0.1", 0))
                 self.port = s.getsockname()[1]
                 s.close()
-            env = dict(os.environ, OLLAMA_HOST=f"127.0.0.1:{self.port}", OLLAMA_MODELS=str(ordner() / "modelle"), OLLAMA_KEEP_ALIVE="3m", OLLAMA_NUM_PARALLEL="1",
+            env = dict(os.environ, OLLAMA_HOST=f"127.0.0.1:{self.port}", OLLAMA_MODELS=str(quelle() / "modelle"), OLLAMA_NOPRUNE="1", OLLAMA_KEEP_ALIVE="3m", OLLAMA_NUM_PARALLEL="1",
                        OLLAMA_MAX_LOADED_MODELS="1", OLLAMA_CONTEXT_LENGTH="4096")
             with open(ordner() / "protokoll.txt", "wb") as log:
                 self.p = subprocess.Popen([str(exe), "serve"], env=env, stdout=log, stderr=log, stdin=subprocess.DEVNULL, cwd=str(exe.parent), creationflags=FENSTERLOS)
@@ -367,6 +435,14 @@ def beleg_lesen(bild):
     return _fragen(dict(role="user", content=FRAGE, images=[base64.b64encode(Path(bild).read_bytes()).decode()]), SCHEMA, 400)
 
 
+# Kurze Erklärung zu den mitgelieferten Kategorien; eigene Kategorien gehen nur mit ihrem Namen an die KI
+HINWEISE = {"Wohnen": "Miete, Strom, Heizung, Möbel", "Lebensmittel": "Supermarkt, Bäckerei, Fleischerei, Drogerie", "Essen gehen": "Restaurant, Gasthaus, Imbiss, Bar",
+            "Versicherung": "Versicherungen", "Handy & Internet": "Mobilfunk, Internetanschluss", "Abos & Mitgliedschaften": "Streaming, Software, Vereine, Fitnessstudio",
+            "Freizeit": "Kino, Sport, Ausflüge, Eintritte, Spiele", "Kleidung": "Mode, Schuhe", "Gesundheit": "Arzt, Apotheke, Brille, Therapie", "Werkstatt & Hobby": "Baumarkt, Werkzeug, Elektronik",
+            "Reisen": "Hotel, Flug, Bahn, Urlaub", "Geschenke": "Blumen, Geschenkladen", "Sprit": "Tankstelle", "Fahrzeug: Kauf": "Kauf eines Autos", "Fahrzeug: Wartung": "Service, Reifen, Autowäsche",
+            "Fahrzeug: Reparatur": "Autowerkstatt", "Fahrzeug: Zubehör": "Autoteile", "Fahrzeug: Gebühren": "Parken, Zulassung", "Vignette & Maut": "Autobahn", "Sonstiges": "nur wenn sonst nichts passt"}
+
+
 def umsaetze_sortieren(texte, kategorien, art="ausgabe"):
     """Banktexte einordnen (höchstens etwa 10 auf einmal). → rohe Liste [dict(nr, name, kategorie)], geprüft wird in bankimport.ki_pruefen"""
     zeile = {"type": "object", "properties": {"nr": {"type": "integer"}, "name": _S, "kategorie": {"type": "string", "enum": [*kategorien, "unklar"]}}, "required": ["nr", "name", "kategorie"]}
@@ -374,15 +450,15 @@ def umsaetze_sortieren(texte, kategorien, art="ausgabe"):
     frage = (f"Das sind {'Einnahmen' if art == 'einnahme' else 'Ausgaben'} von einem privaten Bankkonto in Österreich. Gib für jede Zeile an:\n"
              "nr: die Nummer der Zeile.\n"
              "name: nur der Name des Geschäfts oder der Person, genau wie im Text, ohne Nummern, Datum, Ort und Bankkürzel.\n"
-             f"kategorie: die passendste aus dieser Liste: {', '.join(kategorien)}. Bist du nicht sicher, nimm \"unklar\".\n\n"
+             "kategorie: überlege, was das Geschäft verkauft, und nimm die passendste aus dieser Liste. Bist du nicht sicher, nimm \"unklar\".\n"
+             + "".join(f"- {k}" + (f" ({HINWEISE[k]})" if k in HINWEISE else "") + "\n" for k in kategorien) + "\nZeilen:\n"
              + "\n".join(f"{i}: {t}" for i, t in enumerate(texte, 1)))
     a = _fragen(dict(role="user", content=frage), schema, 80 * len(texte) + 100).get("zeilen")
     return a if isinstance(a, list) else []
 
 
 def _fragen(nachricht, schema, laenge):
-    dienst.start()
-    a = dienst.ruf("/api/chat", dict(model=stand().get("modell"), stream=False, format=schema, options=dict(temperature=0, num_ctx=4096, num_predict=laenge), messages=[nachricht]), 420)
+    a = dienst.frage(dict(model=modell(), stream=False, format=schema, options=dict(temperature=0, num_ctx=4096, num_predict=laenge), messages=[nachricht]), 420)
     try:
         d = json.loads((a.get("message") or {}).get("content") or "")
         if isinstance(d, dict):

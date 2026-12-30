@@ -43,6 +43,8 @@ class MainWindow(QMainWindow):
         self.updater = Updater(config, self)
         self._zu = self._laedt_kurse = self._laedt_sprit = False
         self.resize(1400, 880)
+        from .einstellungen import KiLauf
+        self.ki_lauf = KiLauf(self)             # Download der KI, nur auf Wunsch
         self._bauen()
         for taste, fn in (("Ctrl+K", self.suchen), ("Ctrl+S", self.jetzt_sichern), ("Ctrl+N", lambda: self.neue_buchung("ausgabe")),
                           ("Ctrl+T", self.neue_tankung), ("F5", self.geaendert)):
@@ -562,6 +564,7 @@ class MainWindow(QMainWindow):
                 if not self._zu:
                     e.ignore()
                     return
+            self.ki_lauf.stopp = True           # beim nächsten Mal wird dort weitergeladen
             ki.dienst.stop()
             self.db.close()
         e.accept()
