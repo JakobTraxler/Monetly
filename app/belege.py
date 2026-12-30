@@ -174,6 +174,7 @@ def _ki_zahl(v):
 
 def ki_pruefen(a, zeilen, bekannt, fahrzeuge):
     """Antwort der KI nachrechnen; Unglaubhaftes fliegt raus."""
+    a = {k: "" if isinstance(v, str) and v.strip().lower() in ("leer", "null", "none", "unbekannt", "-") else v for k, v in a.items()}
     if a.get("art") == "tacho" and a.get("km_stand"):
         n = int(a["km_stand"])
         nah = [(n - s, f) for f, s in fahrzeuge if s is not None and 0 <= n - s <= 5000]
