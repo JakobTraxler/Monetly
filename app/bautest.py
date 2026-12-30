@@ -78,16 +78,24 @@ def ki_lauf(ausgabe):
                 zeilen += [f"{n} roh: {roh}", f"{n} geprüft: {f}"]
                 gut.append(bool(f and f["sicher"]))
             from . import bankimport
-            kats = ["Lebensmittel", "Essen gehen", "Sprit", "Wohnen", "Kleidung", "Gesundheit", "Freizeit", "Reisen", "Abos & Mitgliedschaften", "Werkstatt & Hobby", "Sonstiges"]
-            fall = [("POS 12,40 AT K1 12.05. 10:11 BAECKEREI MUSTER LINZ", "Lebensmittel"), ("GASTHOF BEISPIEL 4150 ROHRBACH", "Essen gehen"), ("SCHUHHAUS MUSTERMANN", "Kleidung"),
-                    ("STERN APOTHEKE MAG. MUSTER", "Gesundheit"), ("KINO TESTPLEX WELS", "Freizeit"), ("HOTEL BEISPIELHOF SALZBURG", "Reisen"), ("METZGEREI TEST KG", "Lebensmittel"),
-                    ("RATE 4711 XQ", None)]
-            roh = ki.umsaetze_sortieren([t for t, _k in fall], kats)
-            g = bankimport.ki_pruefen(roh, [t for t, _k in fall], kats)
-            zeilen += [f"{t} -> {g.get(t)}" for t, _k in fall]
-            treffer = sum(g.get(t, (0, 0))[1] == k for t, k in fall if k)
-            zeilen.append(f"Kategorien richtig: {treffer} von 7, lesbare Namen: {sum(bool(x[0]) for x in g.values())} von 8")
-            gut.append(treffer >= 5)
+            from .core import START_KATEGORIEN
+            kats = [k[0] for k in START_KATEGORIEN if k[1] == "ausgabe"]
+            # Erfundene Geschäfte, die Monetly ohne KI nicht kennt. Mehrere stehen absichtlich nicht wörtlich in ki.HINWEISE
+            fall = [("KONDITOREI MUSTER 4020 LINZ", {"Lebensmittel", "Essen gehen"}), ("WIRTSHAUS ZUM BEISPIEL K2", {"Essen gehen"}), ("KEBAP TESTECK", {"Essen gehen"}),
+                    ("SCHUHE MUSTERMANN GMBH", {"Kleidung"}), ("OPTIKER BEISPIEL WELS", {"Gesundheit"}), ("ZAHNARZT MAG. MUSTER", {"Gesundheit"}), ("KINO TESTPLEX WELS", {"Freizeit"}),
+                    ("KLETTERHALLE MUSTERWAND", {"Freizeit", "Abos & Mitgliedschaften"}), ("PENSION BEISPIELHOF 5020", {"Reisen"}), ("BLUMEN TESTER", {"Geschenke"}),
+                    ("ENERGIE MUSTER STROM VERTRIEB", {"Wohnen"}), ("MOEBELHAUS BEISPIEL", {"Wohnen"}), ("KFZ WERKSTATT TESTER", {"Fahrzeug: Reparatur", "Fahrzeug: Wartung"}),
+                    ("PARKGARAGE MUSTERPLATZ", {"Fahrzeug: Gebühren"}), ("OBST GEMUESE BEISPIEL KG", {"Lebensmittel"}), ("RATE 4711 XQ", None)]
+            texte, hinweise, treffer = [t for t, _k in fall], ki.HINWEISE, {}
+            for art in ("ohne Erklärung", "mit Erklärung"):
+                ki.HINWEISE = {} if art.startswith("ohne") else hinweise
+                g = {}
+                for i in range(0, len(texte), 8):
+                    g.update(bankimport.ki_pruefen(ki.umsaetze_sortieren(texte[i:i + 8], kats), texte[i:i + 8], kats))
+                zeilen += [f"{art}: {t} -> {g.get(t)}" for t in texte]
+                treffer[art] = sum(g.get(t, (0, 0))[1] in k for t, k in fall if k)
+                zeilen.append(f"Kategorien richtig {art}: {treffer[art]} von {len(fall) - 1}, lesbare Namen: {sum(bool(x[0]) for x in g.values())} von {len(fall)}")
+            gut.append(treffer["mit Erklärung"] >= 11)
             # Dieselbe KI noch einmal, diesmal als wäre sie von Quittly: mitbenutzen, aber nie anfassen
             ki.dienst.stop()
             q = Path(tmp) / "ki"

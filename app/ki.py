@@ -435,6 +435,14 @@ def beleg_lesen(bild):
     return _fragen(dict(role="user", content=FRAGE, images=[base64.b64encode(Path(bild).read_bytes()).decode()]), SCHEMA, 400)
 
 
+# Kurze Erklärung zu den mitgelieferten Kategorien; eigene Kategorien gehen nur mit ihrem Namen an die KI
+HINWEISE = {"Wohnen": "Miete, Strom, Heizung, Möbel", "Lebensmittel": "Supermarkt, Bäckerei, Fleischerei, Drogerie", "Essen gehen": "Restaurant, Gasthaus, Imbiss, Bar",
+            "Versicherung": "Versicherungen", "Handy & Internet": "Mobilfunk, Internetanschluss", "Abos & Mitgliedschaften": "Streaming, Software, Vereine, Fitnessstudio",
+            "Freizeit": "Kino, Sport, Ausflüge, Eintritte, Spiele", "Kleidung": "Mode, Schuhe", "Gesundheit": "Arzt, Apotheke, Brille, Therapie", "Werkstatt & Hobby": "Baumarkt, Werkzeug, Elektronik",
+            "Reisen": "Hotel, Flug, Bahn, Urlaub", "Geschenke": "Blumen, Geschenkladen", "Sprit": "Tankstelle", "Fahrzeug: Kauf": "Kauf eines Autos", "Fahrzeug: Wartung": "Service, Reifen, Autowäsche",
+            "Fahrzeug: Reparatur": "Autowerkstatt", "Fahrzeug: Zubehör": "Autoteile", "Fahrzeug: Gebühren": "Parken, Zulassung", "Vignette & Maut": "Autobahn", "Sonstiges": "nur wenn sonst nichts passt"}
+
+
 def umsaetze_sortieren(texte, kategorien, art="ausgabe"):
     """Banktexte einordnen (höchstens etwa 10 auf einmal). → rohe Liste [dict(nr, name, kategorie)], geprüft wird in bankimport.ki_pruefen"""
     zeile = {"type": "object", "properties": {"nr": {"type": "integer"}, "name": _S, "kategorie": {"type": "string", "enum": [*kategorien, "unklar"]}}, "required": ["nr", "name", "kategorie"]}
@@ -442,7 +450,8 @@ def umsaetze_sortieren(texte, kategorien, art="ausgabe"):
     frage = (f"Das sind {'Einnahmen' if art == 'einnahme' else 'Ausgaben'} von einem privaten Bankkonto in Österreich. Gib für jede Zeile an:\n"
              "nr: die Nummer der Zeile.\n"
              "name: nur der Name des Geschäfts oder der Person, genau wie im Text, ohne Nummern, Datum, Ort und Bankkürzel.\n"
-             f"kategorie: die passendste aus dieser Liste: {', '.join(kategorien)}. Bist du nicht sicher, nimm \"unklar\".\n\n"
+             "kategorie: überlege, was das Geschäft verkauft, und nimm die passendste aus dieser Liste. Bist du nicht sicher, nimm \"unklar\".\n"
+             + "".join(f"- {k}" + (f" ({HINWEISE[k]})" if k in HINWEISE else "") + "\n" for k in kategorien) + "\nZeilen:\n"
              + "\n".join(f"{i}: {t}" for i, t in enumerate(texte, 1)))
     a = _fragen(dict(role="user", content=frage), schema, 80 * len(texte) + 100).get("zeilen")
     return a if isinstance(a, list) else []
