@@ -164,6 +164,14 @@ def auswerten(datei, bekannt, fahrzeuge, mit_ki=False):
     return dict(art=None)
 
 
+def _ki_zahl(v):
+    """„45,20 l“, „1.639“ oder 45.2 → float; das letzte Trennzeichen ist das Komma"""
+    m = re.search(r"\d[\d.,]*", str(v if v is not None else ""))
+    t = m[0].rstrip(".,") if m else ""
+    x = _z(t)[0] if re.search(r"[.,]", t) else float(t) if t else 0
+    return x if x > 0 else None
+
+
 def ki_pruefen(a, zeilen, bekannt, fahrzeuge):
     """Antwort der KI nachrechnen; Unglaubhaftes fliegt raus."""
     if a.get("art") == "tacho" and a.get("km_stand"):
@@ -177,7 +185,9 @@ def ki_pruefen(a, zeilen, bekannt, fahrzeuge):
     w = str(a.get("waehrung") or "EUR").upper()
     w = {"€": "EUR", "KČ": "CZK", "KC": "CZK"}.get(w, w)
     w = w if w in GRENZEN else "EUR"
-    li, p, b = (float(a[k]) if isinstance(a.get(k), (int, float)) and a[k] > 0 else None for k in ("liter", "preis_pro_liter", "betrag"))
+    li, p, b = (_ki_zahl(a.get(k)) for k in ("liter", "preis_pro_liter", "betrag"))
+    if p and p > GRENZEN[w][1] and GRENZEN[w][0] <= p / 1000 <= GRENZEN[w][1]:
+        p /= 1000                               # Komma übersehen: 1639 statt 1,639
     if p and not GRENZEN[w][0] <= p <= GRENZEN[w][1]:
         p = None
     sicher = bool(li and p and b and passt(li, p, b))
@@ -187,7 +197,7 @@ def ki_pruefen(a, zeilen, bekannt, fahrzeuge):
         p = round(b / li, 3)
     li, b = li or round(b / p, 2), b or round(li * p, 2)
     d = dict(art="beleg", quelle="ki", waehrung=w, liter=li, preis=p, betrag=b, sicher=sicher, datum=_datum(str(a.get("datum") or "")) or _datum("\n".join(zeilen)))
-    d.update(_wo(zeilen, w, bekannt))
+    d.update(_wo(zeilen + [str(a.get("tankstelle") or ""), str(a.get("ort") or "")], w, bekannt))
     for k, q in (("betreiber", "tankstelle"), ("ort", "ort")):
         d[k] = d[k] or (str(a.get(q) or "").strip()[:40] or None)
     return d

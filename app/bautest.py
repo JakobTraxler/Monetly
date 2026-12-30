@@ -71,12 +71,14 @@ def ki_lauf(ausgabe):
             from . import belege, texterkennung as T
             beispielbild(Path(tmp) / "beleg.png", BELEG)
             beispielbild(Path(tmp) / "tacho.png", ["12:45      21,5 °C", "96 812 km", "trip 432.1"], -1, True)
+            gut = []
             for n in ("beleg.png", "tacho.png"):
                 roh = ki.beleg_lesen(T.als_bild(Path(tmp) / n, tmp))
                 f = belege.ki_pruefen(roh, [], [], [(1, 96500)])
                 zeilen += [f"{n} roh: {roh}", f"{n} geprüft: {f}"]
-                ok = bool(f and f["sicher"])
+                gut.append(bool(f and f["sicher"]))
             zeilen.append(f"Entfernt: {ki.entfernen()}")
+            ok = all(gut)
     except Exception:  # noqa: BLE001
         ok = False
         zeilen.append(traceback.format_exc())

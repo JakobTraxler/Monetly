@@ -350,15 +350,16 @@ atexit.register(dienst.stop)
 
 # ------------------------------------------------------------------ Fragen
 _S, _Z = {"type": "string"}, {"type": ["number", "null"]}
-SCHEMA = {"type": "object", "properties": {"art": {"type": "string", "enum": ["tankbeleg", "tacho", "anderes"]}, "datum": _S, "liter": _Z, "preis_pro_liter": _Z, "betrag": _Z,
+SCHEMA = {"type": "object", "properties": {"art": {"type": "string", "enum": ["tankbeleg", "tacho", "anderes"]}, "datum": _S, "liter": _S, "preis_pro_liter": _S, "betrag": _S,
                                            "waehrung": _S, "tankstelle": _S, "ort": _S, "km_stand": _Z}}
 SCHEMA["required"] = list(SCHEMA["properties"])
 FRAGE = """Das Bild zeigt einen Tankbeleg, eine Zapfsäule oder den Tacho eines Fahrzeugs. Lies nur ab, was wirklich zu sehen ist, und rate nie.
 art: "tankbeleg" bei Beleg oder Zapfsäule, "tacho" beim Armaturenbrett, sonst "anderes".
-liter: getankte Menge. preis_pro_liter: Preis für einen Liter (meist drei Nachkommastellen). betrag: Gesamtbetrag. waehrung: EUR, CZK …
+Schreibe liter, preis_pro_liter und betrag Zeichen für Zeichen ab, mit Komma und allen Nachkommastellen, zum Beispiel "38,57", "1,519", "58,59".
+liter: getankte Menge. preis_pro_liter: Preis für einen Liter. betrag: Gesamtbetrag. waehrung: EUR, CZK …
 datum: Datum des Belegs als TT.MM.JJJJ. tankstelle: Name der Kette. ort: nur der Ortsname.
 km_stand: der Gesamt-Kilometerstand als ganze Zahl, nicht Tageskilometer (trip), Reichweite, Uhrzeit oder Temperatur.
-Was nicht zu sehen ist: null bei Zahlen, leerer Text bei Texten."""
+Was nicht zu sehen ist: leerer Text, bei km_stand null."""
 
 
 def beleg_lesen(bild):

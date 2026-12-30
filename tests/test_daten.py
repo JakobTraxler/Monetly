@@ -319,4 +319,7 @@ def test_tacho_und_ki_nachrechnen():
     assert G.tacho(["250.420"], fz)["fahrzeug_id"] == 2 and G.tacho(["90", "120"], fz) is None
     gut = dict(art="tankbeleg", liter=40.0, preis_pro_liter=1.5, betrag=60.0, waehrung="EUR", datum="", tankstelle="OMV", ort="Wels", km_stand=None)
     assert G.ki_pruefen(gut, [], [], fz)["sicher"] and not G.ki_pruefen(dict(gut, betrag=66.0), [], [], fz)["sicher"]
+    s = G.ki_pruefen(dict(gut, liter="45,20 l", preis_pro_liter="1.639", betrag="74,08"), [], [], fz)
+    assert (s["liter"], s["preis"], s["betrag"], s["sicher"], s["betreiber"]) == (45.2, 1.639, 74.08, True, "OMV")
+    assert G.ki_pruefen(dict(gut, liter="45,20", preis_pro_liter="1639", betrag="74,08"), [], [], fz)["sicher"]
     assert G.ki_pruefen(dict(gut, art="anderes"), [], [], fz) is None and G.ki_pruefen(dict(art="tacho", km_stand=96900), [], [], fz)["fahrzeug_id"] == 1

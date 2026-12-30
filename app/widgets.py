@@ -774,6 +774,7 @@ class Dlg(QDialog):
         if self.rolle is None:
             if self.layout().sizeHint().height() <= platz or not self.form.rowCount():
                 return
+            aktiv = self.focusWidget()
             i = next(i for i in range(self.aussen.count()) if self.aussen.itemAt(i).layout() is self.form)
             self.aussen.takeAt(i)
             self.form.setParent(None)
@@ -782,6 +783,8 @@ class Dlg(QDialog):
             self.form.setContentsMargins(0, 0, 12, 0)
             self.rolle = rollflaeche(w)
             self.aussen.insertWidget(i, self.rolle, 1)
+            if aktiv:
+                aktiv.setFocus()
         rest = self.layout().sizeHint().height() - self.rolle.sizeHint().height()
         self.resize(max(self.width(), self.minimumWidth() + 14), min(platz, rest + self.form.sizeHint().height() + 4))
         g = self.screen().availableGeometry()

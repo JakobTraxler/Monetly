@@ -581,7 +581,7 @@ class GrundgehaltDialog(Dlg):
 
 class BankDialog(Dlg):
     """Kontoauszug: jede Zeile mit Vorschlag, vor dem Übernehmen alles änderbar."""
-    WAS = [("ausgabe", "Ausgabe"), ("einnahme", "Einnahme"), ("umbuchung", "Umbuchung mit")]
+    WAS = [("ausgabe", "Ausgabe"), ("einnahme", "Einnahme"), ("umbuchung", "Umbuchung")]
     FEST = {"verbinden": "Schon eingetragen", "fix": "Fällig: bestätigen", "zahlung": "Mitzahler", "kauf": "Wertpapier-Kauf", "verkauf": "Wertpapier-Verkauf", "dividende": "Dividende"}
 
     def __init__(self, main, daten):
