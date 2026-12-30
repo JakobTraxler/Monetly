@@ -1,5 +1,10 @@
 """Versionsverlauf: neueste oben. (Version, Datum, Titel, [Punkte]) – wird im Programm und im GitHub-Release gezeigt."""
 VERSIONEN = [
+    ("0.2.1", "30.12.2026", "Kontoauszug mit KI sortieren", [
+        "Kontoauszug: Die freiwillige KI schlägt Kategorien für unbekannte Geschäfte vor und macht aus Banktexten lesbare Namen. Alles bleibt auf deinem Computer und ist vor dem Übernehmen änderbar",
+        "Kontoauszüge als CSV kannst du auch in den Handy-Ordner legen. Die Übersicht zeigt dir, wenn einer zum Übernehmen da ist",
+        "Trade Republic: Dividenden und Verkäufe von neu angelegten Wertpapieren sind gleich angehakt. Fehlt bei einem vorhandenen Wertpapier die ISIN, wirst du gewarnt",
+    ]),
     ("0.2.0", "30.12.2026", "Sparraten, Reparatur-Mappe, Kontoauszug, KI und Mac", [
         "Jetzt auch für den Mac, dazu ein neues Programmsymbol",
         "Sparraten auf Konten, Sparziele und ETFs; ein ETF-Kauf erhöht gleich Stückzahl und Einstand. Sparkonten lassen sich beim Anlegen besparen",

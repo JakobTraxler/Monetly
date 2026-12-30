@@ -131,6 +131,8 @@ class Uebersicht(Seite):
         n = len(handy.neue(self.main.config))
         if n:
             h.insert(0, (BLAU, f"{n} neue{'s Foto' if n == 1 else ' Fotos und Dokumente'} vom Handy zuordnen", ("handy", None)))
+        for x in handy.auszuege(self.main.config):
+            h.insert(0, (BLAU, f"Kontoauszug übernehmen: {x.name}", ("auszug", str(x))))
         if not h:
             v.addWidget(label("Alles erledigt.", farbe=GRUEN))
         for farbe, text, ziel in h[:7]:

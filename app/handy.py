@@ -20,6 +20,7 @@ from .core import BILDENDUNGEN, REPARATURARTEN, datum, euro
 from .widgets import Dlg, knopf, label, leeren, liste_aus, vorschau
 
 ENDUNGEN = BILDENDUNGEN | {".pdf"}
+AUSZUG = {".csv", ".ofx"}                      # Kontoauszüge, die im selben Ordner liegen dürfen
 ERLEDIGT = "Erledigt"
 UNTERORDNER = "Monetly Fotos"
 
@@ -70,7 +71,7 @@ def pruefen(main, pfad):
     return ""
 
 
-def neue(config):
+def neue(config, endungen=ENDUNGEN):
     """Dateien direkt im Ordner, die noch nicht zugeordnet sind, älteste zuerst. Gerade erst entstehende werden ausgelassen."""
     p = ordner(config)
     if not p:
@@ -78,7 +79,7 @@ def neue(config):
     weg, out = set(config.get("handy_ignoriert") or []), []
     try:
         for f in p.iterdir():
-            if f.name.startswith((".", "~")) or f.suffix.lower() not in ENDUNGEN or f.name in weg:
+            if f.name.startswith((".", "~")) or f.suffix.lower() not in endungen or f.name in weg:
                 continue
             st = f.stat()
             if stat.S_ISREG(st.st_mode) and st.st_size > 0 and not 0 <= time.time() - st.st_mtime < 3:
@@ -86,6 +87,15 @@ def neue(config):
     except OSError:
         return []
     return [f for _t, f in sorted(out, key=lambda x: (x[0], x[1].name))]
+
+
+def auszuege(config):
+    """Kontoauszüge im Handy-Ordner, die noch nicht übernommen sind."""
+    return neue(config, AUSZUG)
+
+
+def ignorieren(config, dateien):
+    config.set("handy_ignoriert", sorted(set(config.get("handy_ignoriert") or []) | {Path(f).name for f in dateien}))
 
 
 def aufraeumen(dateien):
@@ -162,7 +172,7 @@ class HandyDialog(Dlg):
         p = ordner(self.main.config)
         self.l.clear()
         if not p:
-            self.info.setText("Lege am Handy Fotos und Rechnungen in einen Cloud-Ordner (OneDrive, iCloud, Google Drive …), dann erscheinen sie hier und du ordnest sie zu. "
+            self.info.setText("Lege am Handy Fotos und Rechnungen in einen Cloud-Ordner (OneDrive, iCloud, Google Drive …), dann erscheinen sie hier und du ordnest sie zu. Auch Kontoauszüge als CSV kannst du dort ablegen. "
                               "Welcher Ordner soll es sein?")
             for name, c in cloud_ordner()[:4]:
                 self.einrichten.addWidget(knopf(f"{name}: „{UNTERORDNER}“ anlegen", lambda c=c: self._anlegen(c / UNTERORDNER), "ordner"))

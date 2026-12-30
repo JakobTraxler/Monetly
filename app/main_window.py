@@ -2,6 +2,7 @@
 import sys
 import traceback
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 from PySide6.QtCore import QEvent, QLocale, QObject, QSize, Qt, QTimer, QTranslator
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QKeySequence, QShortcut
@@ -206,6 +207,8 @@ class MainWindow(QMainWindow):
             return self.dialog(DF.ReparaturDialog(self, self.db, id_=x))
         if k == "faellig":
             return R.faellige(self.db) and self.dialog(DG.FaelligDialog(self, self.db))
+        if k == "auszug":
+            return self.auszug_aus_ordner(x)
         if k == "handy":
             return handy.HandyDialog(self).exec()
         s = self.seiten[k]
@@ -367,10 +370,26 @@ class MainWindow(QMainWindow):
         D.SucheDialog(self).exec()
 
     def importieren(self):
-        """Erkennt selbst, was es ist: Kontoauszug, Auto-Kosten- oder Finanz-Excel; enthält eine Excel beides, kommt beides nacheinander."""
         f = D.datei_waehlen(self)
-        if not f:
+        if f:
+            self.datei_importieren(f)
+
+    def auszug_aus_ordner(self, f):
+        """Kontoauszug aus dem Handy-Ordner: nach dem Übernehmen in „Erledigt“ verschieben."""
+        from . import bankimport
+        try:
+            d = bankimport.lesen(f)
+        except (bankimport.BankFehler, OSError, ValueError) as e:
+            if fragen(self, "Kein Kontoauszug", f"{e}\n\nSoll „{Path(f).name}“ nicht mehr angezeigt werden? Die Datei bleibt, wo sie ist.", "Nicht mehr anzeigen"):
+                handy.ignorieren(self.config, [f])
+                self.refresh()
             return
+        if self.dialog(DG.BankDialog(self, d)):
+            handy.ignorieren(self.config, handy.aufraeumen([f]))
+            self.go("buchungen")
+
+    def datei_importieren(self, f):
+        """Erkennt selbst, was es ist: Kontoauszug, Auto-Kosten- oder Finanz-Excel; enthält eine Excel beides, kommt beides nacheinander."""
         from . import bankimport, excelimport, finanzimport
         a, g = dict.fromkeys(("tanken", "kosten", "service"), ()), dict.fromkeys(("gehalt", "grund", "posten"), ())
         try:

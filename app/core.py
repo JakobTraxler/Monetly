@@ -13,7 +13,7 @@ import uuid
 from datetime import date
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 APP_TITLE = "Monetly"
 ASSETS = Path(__file__).parent / "assets"
 MONATE = ["Jänner", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November",

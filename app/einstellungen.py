@@ -94,9 +94,9 @@ class Einstellungen(Seite):
         q.toggled.connect(lambda an: c.set("belege_lesen", an))
         k.addWidget(q)
         v.addWidget(f)
-        f, k = karte("KI für schwierige Fotos (freiwillig)", "blitz")
-        k.addWidget(label("Zerknitterte Belege und Tachos liest eine KI besser. Sie läuft nur auf diesem Computer, deine Fotos bleiben hier. Gefragt wird sie nur, wenn die normale "
-                          "Texterkennung nicht sicher ist. Einmalig werden mehrere Gigabyte geladen (Programm von GitHub, Modell von Ollama).", umbruch=True))
+        f, k = karte("KI für schwierige Fotos und Kontoauszüge (freiwillig)", "blitz")
+        k.addWidget(label("Zerknitterte Belege und Tachos liest eine KI besser. Sie läuft nur auf diesem Computer, deine Fotos und Umsätze bleiben hier. Gefragt wird sie nur, wenn die normale "
+                          "Texterkennung nicht sicher ist. Beim Kontoauszug schlägt sie Kategorien für Unbekanntes und lesbare Namen vor. Einmalig werden mehrere Gigabyte geladen (Programm von GitHub, Modell von Ollama).", umbruch=True))
         self.l_ki = label("", "infoText", True)
         k.addWidget(self.l_ki)
         h = QHBoxLayout()
@@ -416,7 +416,7 @@ class KiDialog(D.Dlg):
         self.zu.setText("Schließen")
         self.modell.setEnabled(True)
         self.los.setEnabled(bool(fehler))
-        self.text.setText(fehler or "Fertig. Ab jetzt hilft die KI bei Fotos, die sich sonst nicht sicher lesen lassen.")
+        self.text.setText(fehler or "Fertig. Die KI hilft ab jetzt bei schwierigen Fotos und beim Kontoauszug.")
 
     def reject(self):
         if self.laeuft:

@@ -364,9 +364,25 @@ Was nicht zu sehen ist: leerer Text, bei km_stand null."""
 
 def beleg_lesen(bild):
     """Ein vorbereitetes JPG lesen lassen → rohe Antwort als dict"""
+    return _fragen(dict(role="user", content=FRAGE, images=[base64.b64encode(Path(bild).read_bytes()).decode()]), SCHEMA, 400)
+
+
+def umsaetze_sortieren(texte, kategorien, art="ausgabe"):
+    """Banktexte einordnen (höchstens etwa 10 auf einmal). → rohe Liste [dict(nr, name, kategorie)], geprüft wird in bankimport.ki_pruefen"""
+    zeile = {"type": "object", "properties": {"nr": {"type": "integer"}, "name": _S, "kategorie": {"type": "string", "enum": [*kategorien, "unklar"]}}, "required": ["nr", "name", "kategorie"]}
+    schema = {"type": "object", "properties": {"zeilen": {"type": "array", "items": zeile}}, "required": ["zeilen"]}
+    frage = (f"Das sind {'Einnahmen' if art == 'einnahme' else 'Ausgaben'} von einem privaten Bankkonto in Österreich. Gib für jede Zeile an:\n"
+             "nr: die Nummer der Zeile.\n"
+             "name: nur der Name des Geschäfts oder der Person, genau wie im Text, ohne Nummern, Datum, Ort und Bankkürzel.\n"
+             f"kategorie: die passendste aus dieser Liste: {', '.join(kategorien)}. Bist du nicht sicher, nimm \"unklar\".\n\n"
+             + "\n".join(f"{i}: {t}" for i, t in enumerate(texte, 1)))
+    a = _fragen(dict(role="user", content=frage), schema, 80 * len(texte) + 100).get("zeilen")
+    return a if isinstance(a, list) else []
+
+
+def _fragen(nachricht, schema, laenge):
     dienst.start()
-    a = dienst.ruf("/api/chat", dict(model=stand().get("modell"), stream=False, format=SCHEMA, options=dict(temperature=0, num_ctx=4096, num_predict=400),
-                                     messages=[dict(role="user", content=FRAGE, images=[base64.b64encode(Path(bild).read_bytes()).decode()])]), 420)
+    a = dienst.ruf("/api/chat", dict(model=stand().get("modell"), stream=False, format=schema, options=dict(temperature=0, num_ctx=4096, num_predict=laenge), messages=[nachricht]), 420)
     try:
         d = json.loads((a.get("message") or {}).get("content") or "")
         if isinstance(d, dict):

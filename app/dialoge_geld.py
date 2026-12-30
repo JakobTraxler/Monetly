@@ -602,6 +602,12 @@ class BankDialog(Dlg):
         self.ab.setMaximumWidth(160)
         h.addWidget(self.ab)
         h.addStretch()
+        self.l_ki = label("", "hint")
+        self.b_ki = knopf("Mit KI sortieren", self._ki_knopf, "blitz", tip="Ordnet ein, was Monetly nicht kennt. Läuft nur auf diesem Computer")
+        self.b_ki.setAutoDefault(False)
+        self.lauf, self.wissen = 0, {}          # Nummer des Durchgangs; was die KI schon beantwortet hat
+        h.addWidget(self.l_ki)
+        h.addWidget(self.b_ki)
         self.aussen.addLayout(h)
         self.info = label("", umbruch=True)
         self.aussen.addWidget(self.info)
@@ -648,6 +654,8 @@ class BankDialog(Dlg):
         k, t = self.konto.currentData(), self.t
         t.setRowCount(0)
         self.zeilen = []
+        self.lauf += 1
+        self._ki_sicht()
         if not isinstance(k, int):
             self.info.setText(f"<b>{len(self.d['umsaetze'])} Umsätze</b> vom {datum(self.d['umsaetze'][0]['datum'])} bis {datum(self.d['umsaetze'][-1]['datum'])}. Wähle zuerst das Konto.")
             return
@@ -657,9 +665,14 @@ class BankDialog(Dlg):
         zaehl = {w: sum(u["was"] == w for u in us) for w in ("da", "verbinden", "fix")}
         self.info.setText(f"<b>Umsätze: {len(us)}</b>  ·  neu: {len(neu) - zaehl['verbinden'] - zaehl['fix']}  ·  schon eingetragen, wird nur verknüpft: {zaehl['verbinden']}  ·  "
                           f"fällig, wird bestätigt: {zaehl['fix']}  ·  aus früherem Import, ausgeblendet: {zaehl['da']}")
+        ohne = [r["name"] for r in self.db.all("SELECT name FROM werte WHERE archiv=0 AND menge IS NOT NULL AND isin IS NULL")]
+        if ohne and any(u["was"] == "kauf" and not u["wert"] for u in us):
+            self.info.setText(self.info.text() + f"<br><b>Ohne ISIN in Monetly: {', '.join(ohne)}.</b> Ist eines davon hier dabei, brich ab und trage zuerst die ISIN ein, sonst wird es doppelt "
+                              "angelegt.")
         kats = {a: liste_aus(self.db, "kategorien", None, "art=?", (a,)) for a in ("ausgabe", "einnahme")}
         andere = [x for x in liste_aus(self.db, "konten") if x[0] != k]
-        namen = {(r["name"], r["art"]): r["id"] for r in self.db.all("SELECT id, name, art FROM kategorien")}
+        self.namen = namen = {(r["name"], r["art"]): r["id"] for r in self.db.all("SELECT id, name, art FROM kategorien")}
+        self.kats = {a: [x[1] for x in z] for a, z in kats.items()}
         t.setUpdatesEnabled(False)
         t.setRowCount(len(neu))
         for i, u in enumerate(neu):
@@ -707,6 +720,87 @@ class BankDialog(Dlg):
                 t.setCellWidget(i, 4, ziel)
             self.zeilen.append((u, was, ziel))
         t.setUpdatesEnabled(True)
+        self._ki_eintragen()
+        from . import ki
+        if ki.aktiv():
+            self._ki_start()
+        self._ki_sicht()
+
+    # ------------------------------------------------------------ KI: nur Vorschläge in dieser Vorschau
+    def _ki_offen(self):
+        return {a: r for a, t in self.B.fuer_ki([z[0] for z in self.zeilen]).items() if (r := [x for x in t if (a, x) not in self.wissen])}
+
+    def _ki_sicht(self, text_=""):
+        self.l_ki.setText(text_)
+        self.b_ki.setVisible(bool(self.zeilen) and not text_ and bool(self._ki_offen()))
+
+    def _ki_knopf(self):
+        from . import ki
+        if not ki.aktiv():
+            if ki.eingerichtet():
+                ki.merken(an=True)
+            else:
+                from .einstellungen import KiDialog
+                KiDialog(self).exec()
+        if ki.aktiv():
+            self._ki_start()
+
+    def _ki_start(self):
+        """Häppchenweise im Hintergrund fragen, damit die ersten Vorschläge schnell da sind."""
+        offen = self._ki_offen()
+        plan = [(a, t[i:i + 8]) for a, t in offen.items() for i in range(0, len(t), 8)]
+        ges, nr = sum(len(t) for _a, t in plan), self.lauf
+        if plan:
+            self._ki_weiter(plan, 0, ges, nr)
+
+    def _ki_weiter(self, plan, fertig, ges, nr):
+        from . import ki, kurse
+        if nr != self.lauf:                     # Fenster zu oder anderes Konto gewählt
+            return
+        if not plan:
+            self._ki_sicht()
+            return
+        (art, texte), rest = plan[0], plan[1:]
+        kats = [k for k in self.kats[art] if k != "Kontoabgleich"]
+        self._ki_sicht(f"KI sortiert … {fertig} von {ges}")
+
+        def da(antwort):
+            gut = self.B.ki_pruefen(antwort, texte, kats)
+            self.wissen.update({(art, t): gut.get(t, (None, None)) for t in texte})
+            if nr == self.lauf:
+                self._ki_eintragen()
+            self._ki_weiter(rest, fertig + len(texte), ges, nr)
+
+        def panne(t):
+            if nr == self.lauf:
+                self._ki_sicht()
+                self.l_ki.setText(t)
+        kurse.im_hintergrund(self, lambda: ki.umsaetze_sortieren(texte, kats, art), da, panne, eigener_text=True)
+
+    def _ki_eintragen(self):
+        """Vorschläge in die Tabelle setzen. Was schon eine Kategorie hat oder von Hand geändert wurde, bleibt."""
+        for i, (u, was, ziel) in enumerate(self.zeilen):
+            if was is None or was.currentData() != u["was"] or (name_kat := self.wissen.get((u["was"], self.B.ki_text(u)))) is None or u.get("ki"):
+                continue
+            name, kat = name_kat
+            u["ki"], teile = True, []
+            it = self.t.item(i, 1)
+            if name and name != u["text"] and it.text() == u["text"] and self.B._unleserlich(u["text"]):
+                u["original"] = u["text"]
+                it.setText(name)
+                it.setToolTip(f"Laut Bank: {u.get('zweck') or u['original']}")
+                teile.append("Name")
+            if kat and ziel.currentData() is None:
+                ziel.setCurrentIndex(max(0, ziel.findData(self.namen.get((kat, u["was"])))))
+                teile.append("Kategorie")
+            if teile:
+                hi = "Von der KI: " + " und ".join(teile) + (". Ohne km und Liter, fürs Tankbuch besser über „Tanken“" if kat == "Sprit" and "Kategorie" in teile else "")
+                self.t.item(i, 5).setText(hi)
+                self.t.item(i, 5).setToolTip(hi)
+
+    def done(self, r):
+        self.lauf += 1                          # laufende Fragen an die KI nicht mehr fortsetzen
+        super().done(r)
 
     def speichern(self):
         k = self.konto.currentData()
