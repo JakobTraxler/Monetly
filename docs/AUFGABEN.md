@@ -36,11 +36,15 @@ Wer etwas übernimmt, trägt sich unter „Wer“ ein und legt einen Zweig an.
 | Handy-Ordner | Cloud-Ordner wählen, neue Fotos zuordnen, danach aufräumen. iPhone-Fotos (HEIC) verkleinern und in der Vorschau zeigen | – |
 | Spritpreise | Eigener Bereich mit Preislinie (günstigster und Durchschnitt) und den Tankungen als Punkte je Fahrzeug, AT/CZ unterscheidbar. Mindestens einmal täglich abfragen, besser stündlich, sonst kurz vor und nach 12 Uhr; nur Änderungen speichern; Lücken zeigen. Orte einstellbar. Zusätzlich kleiner Sammler für einen Heimserver (Docker). **Vorher Nutzungsbedingungen der E-Control prüfen.** Sie liefert je Standort nur die 5 günstigsten der 10 nächsten | – |
 
+## Version 0.2 – Mac
+| Was | Einzelheiten | Wer |
+|---|---|---|
+| Mac-Version | Apple-Chip und Intel, GitHub baut und testet sie zusammen mit Windows und legt beide ins selbe Release. Eigene Ordner für Daten und Einstellungen, Tastenkürzel mit Cmd, Programmsymbol fürs Dock. Updates: richtige Datei laden, prüfen und öffnen; in „Programme“ zieht man sie selbst. Nicht bei Apple registriert: erster Start braucht eine eigene Freigabe, Anleitung dazu schreiben. Eine Sicherung muss sich auf beiden Systemen einspielen lassen | – |
+
 ## Später
 | Was | Einzelheiten | Stand |
 |---|---|---|
 | Tankbelege mit KI lesen | nur am eigenen PC, freiwillig; Datum, Liter, Preis, Betrag, Tankstelle; Tachofoto → km und Fahrzeug; nur Vorschläge | besprochen |
-| Mac-Version | Apple-Chip und Intel, von GitHub mitgebaut | gewünscht |
 | Kč-Belege | Betrag in Kronen, Tageskurs vorschlagen, beides merken | Idee |
 | Kontoauszug importieren | Kartenzahlung und Tankbeleg als dieselbe Ausgabe erkennen | Idee |
 | Service-Mappe als PDF | alle Arbeiten mit Fotos, für den Verkauf | Idee |
