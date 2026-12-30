@@ -7,6 +7,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      ki:
+        description: "Auch die KI wirklich laden und testen (dauert)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -96,6 +101,22 @@ jobs:
           name: ${{ matrix.datei }}
           path: dist/${{ matrix.datei }}
           if-no-files-found: error
+
+  ki:
+    needs: pruefen
+    if: github.event_name == 'workflow_dispatch' && inputs.ki
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+      - run: python main.py --kitest kitest.txt
+      - if: always()
+        shell: pwsh
+        run: Get-Content kitest.txt -Encoding UTF8
 
   release:
     needs: [pruefen, windows, mac]

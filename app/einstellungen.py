@@ -1,13 +1,14 @@
 """Einstellungen: Darstellung, Kategorien, Daten & Sicherung, Versionen."""
+import threading
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QUrl
+from PySide6.QtCore import QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QListWidget, QListWidgetItem,
-                               QMessageBox, QTabWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget)
+                               QMessageBox, QProgressBar, QTabWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget)
 
 from . import dialoge as D
-from . import handy, icons
+from . import handy, icons, ki
 from . import theme as T
 from .changelog import VERSIONEN
 from .core import VERSION, euro
@@ -19,7 +20,7 @@ class Einstellungen(Seite):
         super().__init__(main, "einstellungen", "Einstellungen", "Alles hier gilt sofort.")
         self.t = QTabWidget()
         self.v.addWidget(self.t, 1)
-        for n, fn in (("Darstellung", self._darstellung), ("Kategorien", self._kategorien), ("Daten & Sicherung", self._daten), ("Versionen", self._versionen)):
+        for n, fn in (("Darstellung", self._darstellung), ("Kategorien", self._kategorien), ("Belege lesen", self._belege), ("Daten & Sicherung", self._daten), ("Versionen", self._versionen)):
             w = QWidget()
             v = QVBoxLayout(w)
             v.setContentsMargins(0, 12, 8, 0)
@@ -81,6 +82,57 @@ class Einstellungen(Seite):
         k.addLayout(h)
         v.addWidget(f)
         v.addStretch()
+
+    # ------------------------------------------------------------ Belege lesen
+    def _belege(self, v):
+        c = self.main.config
+        f, k = karte("Tankbelege und Tachofotos", "bild")
+        k.addWidget(label("Hängst du beim Tanken ein Foto an, liest Monetly Datum, Liter, Preis, Betrag und Tankstelle oder den km-Stand und schlägt sie vor. Eingetragen wird erst mit "
+                          "„Übernehmen“. Dafür reicht die Texterkennung, die dein Computer schon mitbringt.", umbruch=True))
+        q = QCheckBox("Fotos beim Tanken lesen")
+        q.setChecked(bool(c.get("belege_lesen", True)))
+        q.toggled.connect(lambda an: c.set("belege_lesen", an))
+        k.addWidget(q)
+        v.addWidget(f)
+        f, k = karte("KI für schwierige Fotos (freiwillig)", "blitz")
+        k.addWidget(label("Zerknitterte Belege und Tachos liest eine KI besser. Sie läuft nur auf diesem Computer, deine Fotos bleiben hier. Gefragt wird sie nur, wenn die normale "
+                          "Texterkennung nicht sicher ist. Einmalig werden mehrere Gigabyte geladen (Programm von GitHub, Modell von Ollama).", umbruch=True))
+        self.l_ki = label("", "infoText", True)
+        k.addWidget(self.l_ki)
+        h = QHBoxLayout()
+        self.b_ki = knopf("KI einrichten …", self._ki, "import", "primary")
+        self.q_ki = QCheckBox("KI verwenden")
+        self.q_ki.toggled.connect(lambda an: ki.eingerichtet() and ki.merken(an=an))
+        self.b_ki_weg = knopf("KI löschen …", self._ki_weg, "papierkorb")
+        for w in (self.b_ki, self.q_ki, self.b_ki_weg):
+            h.addWidget(w)
+        h.addStretch()
+        k.addLayout(h)
+        v.addWidget(f)
+        v.addStretch()
+        self._ki_stand()
+
+    def _ki_stand(self):
+        da = ki.eingerichtet()
+        name = next((m[1] for m in ki.MODELLE if m[0] == ki.stand().get("modell")), "")
+        self.l_ki.setText(f"Eingerichtet, Modell „{name}“." if da else "Noch nicht eingerichtet.")
+        self.b_ki.setText(" Anderes Modell …" if da else " KI einrichten …")
+        self.q_ki.setVisible(da)
+        self.q_ki.setChecked(ki.aktiv())
+        self.b_ki_weg.setVisible(da or ki.ordner().exists())
+
+    def _ki(self):
+        KiDialog(self).exec()
+        self._ki_stand()
+
+    def _ki_weg(self):
+        if fragen(self, "KI löschen", "Programm und Modell von diesem Computer löschen? Deine Daten in Monetly bleiben unverändert."):
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            ok = ki.entfernen()
+            QApplication.restoreOverrideCursor()
+            if not ok:
+                QMessageBox.warning(self, "KI löschen", f"Ein Teil ließ sich nicht löschen. Starte den Computer neu und versuche es nochmal.\nOrdner: {ki.ordner()}")
+            self._ki_stand()
 
     def _akzent(self, x):
         self.main.config.set("akzent", x)
@@ -288,6 +340,90 @@ class Einstellungen(Seite):
                                  f"{z:%d.%m.%Y}   ·   {'Monatsstand' if art == 'Monat' else 'Tagesstand'}   ·   {mb} MB")
             it.setData(Qt.UserRole, str(p))
             self.l_back.addItem(it)
+
+
+class KiDialog(D.Dlg):
+    """Modell wählen, laden, Fortschritt zeigen. Abbrechen geht jederzeit, später wird dort weitergeladen."""
+    _melden = Signal(str, object)
+    _ende = Signal(str)
+
+    def __init__(self, parent):
+        super().__init__(parent, "KI einrichten", "blitz", breite=600)
+        h = ki.hardware()
+        self.stopp, self.laeuft = False, False
+        gr = f"{h['grafik']} mit {h['vram']:.0f} GB" if h["grafik"] else "keine passende Grafikkarte gefunden"
+        self.aussen.addWidget(label(f"Dein Computer: {h['ram']:.0f} GB Arbeitsspeicher, {gr}, {h['platte']:.0f} GB frei.", umbruch=True))
+        self.modell = QComboBox()
+        for k, n, g, t, _v in ki.MODELLE:
+            self.modell.addItem(f"{n} ({g} GB): {t}".replace(".", ","), k)
+        self.modell.setCurrentIndex(self.modell.findData(ki.empfehlung(h)))
+        self.form.addRow("Modell", self.modell)
+        self.aussen.addWidget(label("Vorausgewählt ist, was zu deinem Computer passt. Dazu kommt einmalig das Programm (rund 2 GB)." + ("" if h["grafik"] else
+                                    " Ohne Grafikkarte dauert ein Foto etwa ein bis drei Minuten."), "hint", True))
+        self.balken = QProgressBar()
+        self.balken.setTextVisible(False)
+        self.balken.hide()
+        self.text = label(h["grund"], "warnBox" if h["grund"] else "hint", True)
+        self.aussen.addWidget(self.balken)
+        self.aussen.addWidget(self.text)
+        r = QHBoxLayout()
+        r.addStretch()
+        self.los = knopf("Laden und einrichten", self._start, "import", "primary")
+        self.los.setEnabled(not h["grund"] and h["platte"] > 8)
+        if h["platte"] <= 8 and not h["grund"]:
+            self.text.setText("Es sind zu wenig Gigabyte frei (mindestens 8).")
+        self.zu = knopf("Schließen", self.reject)
+        r.addWidget(self.los)
+        r.addWidget(self.zu)
+        self.aussen.addLayout(r)
+        self._melden.connect(self._fortschritt)
+        self._ende.connect(self._fertig)
+
+    def _start(self):
+        m = self.modell.currentData()
+        self.stopp, self.laeuft = False, True
+        self.los.setEnabled(False)
+        self.modell.setEnabled(False)
+        self.zu.setText("Abbrechen")
+        self.balken.show()
+
+        def lauf():
+            try:
+                ki.einrichten(m, lambda t, a: self._sicher(self._melden, t, a), lambda: self.stopp)
+                self._sicher(self._ende, "")
+            except ki.Abbruch:
+                self._sicher(self._ende, "Abgebrochen. Beim nächsten Mal geht es dort weiter.")
+            except Exception as e:  # noqa: BLE001
+                self._sicher(self._ende, str(e))
+        threading.Thread(target=lauf, daemon=True).start()
+
+    @staticmethod
+    def _sicher(signal, *a):
+        try:
+            signal.emit(*a)
+        except RuntimeError:                    # Fenster schon zu
+            pass
+
+    def _fortschritt(self, t, a):
+        self.text.setText(t)
+        self.balken.setRange(0, 0 if a is None else 1000)
+        if a is not None:
+            self.balken.setValue(round(a * 1000))
+
+    def _fertig(self, fehler):
+        self.laeuft = False
+        self.balken.hide()
+        self.zu.setText("Schließen")
+        self.modell.setEnabled(True)
+        self.los.setEnabled(bool(fehler))
+        self.text.setText(fehler or "Fertig. Ab jetzt hilft die KI bei Fotos, die sich sonst nicht sicher lesen lassen.")
+
+    def reject(self):
+        if self.laeuft:
+            self.stopp = True
+            self.text.setText("Wird abgebrochen …")
+            return
+        super().reject()
 
 
 class AufteilenDialog(D.Dlg):

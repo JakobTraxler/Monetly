@@ -3,6 +3,7 @@ import math
 import os
 import sys
 import tempfile
+import time
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -118,6 +119,7 @@ def main(ziel):
     from app.handy import HandyDialog
     from app.rueckblick import RueckblickDialog
     from app.widgets import SymbolDialog
+    from PySide6.QtWidgets import QLabel
     ziel.mkdir(parents=True, exist_ok=True)
     app = app_vorbereiten(["Monetly"])
     c = Config()
@@ -159,6 +161,40 @@ def main(ziel):
         d.show()
         foto(f"fenster-{n}", d)
         d.close()
+    from app.servicemappe import erzeugen
+    from app.einstellungen import KiDialog
+    from app.bautest import BELEG, beispielbild
+    beispielbild(Path(tempfile.gettempdir()) / "monetly-beleg.png", BELEG)
+    d = D.TankDialog(w, db, 1)
+    d.dateien.dazu([str(Path(tempfile.gettempdir()) / "monetly-beleg.png")])
+    d.show()
+    ende = time.time() + 15
+    while time.time() < ende and "wird gelesen" in "".join(x.text() for x in d.findChildren(QLabel)):
+        app.processEvents()
+        time.sleep(0.05)
+    d._uebernehmen(dict(art="beleg", datum="2026-12-12", liter=45.2, preis=36.9, betrag=1667.88, waehrung="CZK", betreiber="Benzina", ort="Vyšší Brod", land="CZ", sicher=True))
+    d.kurs.k.setText("24,3120")
+    foto("fenster-beleg", d)
+    d.close()
+    um = [dict(datum=t, betrag=b, text=x, id=str(i), **e) for i, (t, b, x, e) in enumerate((("2026-12-20", -21000 - 12 * 731 % 6000, "Beispielmarkt 4040", {}), ("2026-12-21", -1890, "Bäckerei Muster", {}),
+          ("2026-12-22", -6400, "Turmöl Haslach", {}), ("2026-12-28", -9900, "Automobilclub", {}), ("2026-12-29", 1200, "Ben Beispiel", {}), ("2026-12-29", 20000, "Eigenübertrag", dict(eigen=True)),
+          ("2026-12-29", 725, "Beispiel Welt ETF", dict(wert_art="dividende", isin="IE00B4L5Y983")), ("2026-12-30", -4550, "Pizzeria Muster", {})))]
+    d = DG.BankDialog(w, dict(bank="Kontoauszug", umsaetze=um, saldo=("2026-12-30", 1312841), ausgelassen=[]))
+    d.konto.setCurrentIndex(1)
+    d._fuellen()
+    d.show()
+    foto("fenster-kontoauszug", d)
+    d.close()
+    d = KiDialog(w)
+    d.show()
+    foto("fenster-ki", d)
+    d.close()
+    w.go("einstellungen")
+    w.seiten["einstellungen"].t.setCurrentIndex(2)
+    foto("einstellungen-belege")
+    beispielbild(Path(tempfile.gettempdir()) / "monetly-foto.png", ["Beispielfoto"])
+    db.datei_hinzufuegen(Path(tempfile.gettempdir()) / "monetly-foto.png", reparatur_id=1)
+    erzeugen(db, 1, ziel / "service-mappe.pdf", "#157D83")
     c.set("darstellung", "dunkel")
     w.aussehen()
     app.processEvents()

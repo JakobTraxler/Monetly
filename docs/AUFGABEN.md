@@ -1,20 +1,16 @@
 # Aufgaben
 
 Wer etwas übernimmt, trägt sich unter „Wer“ ein und legt einen Zweig an.
-**Version 0.2 ist gebaut** (Zweig `jakob/version-0.2`). Die Versionsnummer wird erst erhöht, wenn Jakob das Veröffentlichen freigibt.
+Version 0.2 enthält alles, was bis 30.12.2026 besprochen war.
 
-## Vor dem Veröffentlichen von 0.2
+## Offen
 | Was | Einzelheiten | Wer |
 |---|---|---|
-| Testversion ausprobieren | GitHub → Actions → letzter Lauf vom Zweig → „Artifacts“. Vorher in Monetly sichern: Die Testversion baut die Daten um | – |
 | Mac ausprobieren | bisher nur maschinell geprüft; ein echter Mac fehlt noch (Installation, Freigabe, Bedienung) | – |
+| Kontoauszug aus George prüfen | gebaut nach den üblichen Überschriften, noch nicht mit einem echten Export getestet. Fehlt eine Überschrift: `SPALTEN` in `app/bankimport.py` ergänzen | – |
+| Trade-Republic-Export prüfen | gebaut nach öffentlichen Beschreibungen des Formats, noch nicht mit einer echten Datei getestet | – |
 
 ## Später
 | Was | Einzelheiten | Stand |
 |---|---|---|
-| Tankbelege mit KI lesen | nur am eigenen PC, freiwillig; Datum, Liter, Preis, Betrag, Tankstelle; Tachofoto → km und Fahrzeug; nur Vorschläge | besprochen |
-| Kč-Belege | Betrag in Kronen, Tageskurs vorschlagen, beides merken | Idee |
-| Kontoauszug importieren | Kartenzahlung und Tankbeleg als dieselbe Ausgabe erkennen | Idee |
-| Service-Mappe als PDF | alle Arbeiten mit Fotos, für den Verkauf | Idee |
-| Dividenden | als Einnahme mit Bezug zum Wertpapier | Idee |
 | Preise einzelner Tankstellen | die E-Control erlaubt anderen Programmen den Abruf nicht; nur mit einer freigegebenen Quelle | zurückgestellt |

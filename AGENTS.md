@@ -33,7 +33,7 @@ Vor dem ersten Schritt lesen: diese Datei, [docs/KONZEPT.md](docs/KONZEPT.md) (w
 - **Vorschlagen statt ausfüllen:** Nichts wird ungefragt eingetragen. Vorschläge sind mit einem Klick erreichbar. Das gilt auch für KI-Erkennung.
 - **Möglichst frei:** keine Pflichtfelder ohne Grund, alles nachträglich änderbar. Bei Auffälligkeiten hinweisen, nicht sperren.
 - Fehlt etwas (Datum, Kurs, km-Stand), wird das gezeigt und nicht geschätzt. Lieber „–“ als eine falsche Zahl.
-- Alles läuft lokal. Ins Internet gehen nur Update-Prüfung (GitHub), Kurse (Yahoo Finance, frankfurter.dev) und Spritpreise (spritpreisverlauf.at), nie persönliche Daten. Jede neue Verbindung vorher absprechen.
+- Alles läuft lokal. Ins Internet gehen nur Update-Prüfung (GitHub), Kurse (Yahoo Finance, frankfurter.dev) und Spritpreise (spritpreisverlauf.at), dazu auf Wunsch einmalig der Download der KI (GitHub, Ollama). Nie persönliche Daten, auch keine Fotos. Jede neue Verbindung vorher absprechen.
 - Kein Bezug zu Quittly (Jakobs Buchhaltung). Nur Aussehen und Sicherung sind ihr nachempfunden, es gibt keinen Datenaustausch.
 
 ## 5. Bedienung und Aussehen
@@ -54,9 +54,10 @@ Vor dem ersten Schritt lesen: diese Datei, [docs/KONZEPT.md](docs/KONZEPT.md) (w
 | `app/linien.py` | Liniendiagramm mit Zeitachse, Hervorheben und anklickbaren Punkten |
 | `app/dialoge.py`, `app/dialoge_geld.py`, `app/dialoge_fahrzeug.py` | Eingabefenster (Grundlage: `Dlg`, `speichern()` gibt Fehlertext oder `None` zurück) |
 | `app/seiten.py`, `app/fahrzeuge.py`, `app/spritseite.py`, `app/einstellungen.py` | die Bereiche |
-| `app/rueckblick.py`, `app/handy.py` | Jahresrückblick mit PDF, Fotos aus dem Cloud-Ordner |
+| `app/rueckblick.py`, `app/servicemappe.py`, `app/handy.py` | Jahresrückblick und Service-Mappe als PDF, Fotos aus dem Cloud-Ordner |
+| `app/texterkennung.py`, `app/belege.py`, `app/ki.py` | Text aus Fotos, Tankbeleg und Tacho deuten, freiwillige lokale KI |
 | `app/main_window.py` | Fenster, Menü, Aktionen, Start |
-| `app/backup.py`, `app/updater.py`, `app/kurse.py`, `app/sprit.py`, `app/excelimport.py`, `app/finanzimport.py`, `app/export.py` | Sicherung, Updates, Kurse, Spritpreise, Import (Auto, Finanzen), Export |
+| `app/backup.py`, `app/updater.py`, `app/kurse.py`, `app/sprit.py`, `app/excelimport.py`, `app/finanzimport.py`, `app/bankimport.py`, `app/export.py` | Sicherung, Updates, Kurse, Spritpreise, Import (Auto, Finanzen, Kontoauszug), Export |
 | `app/theme.py`, `app/stil.py`, `app/icons.py` | Farben, Stylesheet, Symbole |
 | `app/bautest.py`, `build_mac.sh` | Prüfung des fertigen Programms, Bau der Mac-App |
 

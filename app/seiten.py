@@ -692,8 +692,8 @@ class Vermoegen(Seite):
         v.addWidget(self.info)
         self.v.addWidget(f)
         self.l = Liste(main.config, "vermoegen", [("name", "Name", 230), ("art", "Art", 150), ("menge", "Stück", 90), ("kurs", "Kurs", 100), ("wert", "Wert", 115),
-                                                  ("gewinn", "Gewinn/Verlust", 170), ("spar", "Sparrate", 130), ("stand", "Stand", 130), ("teil", "Anteil", 75), ("isin", "ISIN", 130),
-                                                  ("kuerzel", "Kürzel", 90), ("notiz", "Notiz", 160)], self.menue, dehnen="name", versteckt=("isin", "kuerzel", "notiz"))
+                                                  ("gewinn", "Gewinn/Verlust", 170), ("div", "Dividenden", 100), ("spar", "Sparrate", 130), ("stand", "Stand", 130), ("teil", "Anteil", 75), ("isin", "ISIN", 130),
+                                                  ("kuerzel", "Kürzel", 90), ("notiz", "Notiz", 160)], self.menue, dehnen="name", versteckt=("div", "isin", "kuerzel", "notiz"))
         self.l.sortiere("wert")
         self.l.geoeffnet.connect(self._auf)
         self.l.itemSelectionChanged.connect(lambda: self.l._baut or self._diagramm())
@@ -759,6 +759,9 @@ class Vermoegen(Seite):
             if ein[-1]:
                 ls = [x for x in ls if x["key"] == an[0]] + [dict(key="ein", name="Eingezahlt", farbe=GRAU, punkte=list(zip(tg, ein)))]
                 teile = [f"<b>{z['name']}</b>: eingezahlt {euro(ein[-1])}, heute {euro(li[an[0]]['werte'][-1])}, Gewinn {veraenderung(ein[-1], li[an[0]]['werte'][-1])}"]
+                dv = R.dividenden(self.db, z["id"])
+                if dv:
+                    teile.append(f"dazu {euro(dv)} Dividenden")
                 an = an + ["ein"]
         self.d.setzen(ls, euro_kurz, gewaehlt=an)
         self.l_titel.setText("VERLAUF")
@@ -795,6 +798,7 @@ class Vermoegen(Seite):
             out.append((z["id"], dict(
                 name=z["name"], art=(WERTARTEN[z["art"]][0], WERTARTEN[z["art"]][0].lower(), z["farbe"], z["symbol"]), notiz=z["notiz"], kuerzel=z["kuerzel"], isin=z["isin"], spar=rate(z["id"]),
                 menge=(D.stueck_text(round(m, 6)) if m is not None else "", m or 0),
+                div=(euro(R.dividenden(self.db, z["id"])), R.dividenden(self.db, z["id"])) if m is not None and R.dividenden(self.db, z["id"]) else ("", 0),
                 kurs=(f"{zahl(z['kurs_eur'], 2)} €" if z["kurs_eur"] is not None else "fehlt" if m is not None else "", z["kurs_eur"] or 0),
                 wert=(euro(s * w) if w is not None else "–", s * (w or 0), ROT if s < 0 else None),
                 gewinn=(f"{euro(gw, True)} ({'+' if gw >= 0 else ''}{zahl(100 * gw / ein, 1)} %)" if gw is not None else "", gw or 0, euro_text(gw or 0)),
@@ -815,6 +819,7 @@ class Vermoegen(Seite):
             m.addAction("Regelmäßig besparen …", lambda: self.main.dialog(DG.FixDialog(self, self.db, art="sparen", vorgabe=dict(ziel_konto_id=-i, name=self._name(i)))))
             return
         if self.db.wert("SELECT menge FROM werte WHERE id=?", (i,)) is not None:
+            m.addAction("Dividende eintragen …", lambda: self.main.dialog(DG.DividendeDialog(self, self.db, i)))
             m.addAction("Kauf oder Verkauf eintragen …", lambda: self.main.dialog(DG.NachkaufDialog(self, self.db, i)))
             m.addAction("Regelmäßig besparen …", lambda: self.main.dialog(DG.FixDialog(self, self.db, art="sparen", vorgabe=dict(wert_id=i, name=self._name(i)))))
         m.addAction("Löschen …", lambda: self._weg(i))

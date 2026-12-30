@@ -5,6 +5,85 @@ import traceback
 from pathlib import Path
 
 
+def beispielbild(pfad, zeilen, dreh=1.2, dunkel=False):
+    """Erfundener Beleg oder Tacho als leicht schiefes Foto."""
+    from PySide6.QtGui import QColor, QFont, QImage, QPainter
+    b = QImage(900, 120 + 62 * len(zeilen), QImage.Format_RGB32)
+    b.fill(QColor("#1b1b1f" if dunkel else "#d9d4c8"))
+    p = QPainter(b)
+    p.translate(b.width() / 2, b.height() / 2)
+    p.rotate(dreh)
+    p.translate(-b.width() / 2, -b.height() / 2)
+    if not dunkel:
+        p.fillRect(60, 20, 780, b.height() - 40, QColor("#fbfaf6"))
+    f = QFont("Arial")
+    f.setPixelSize(38)
+    p.setFont(f)
+    p.setPen(QColor("#f4f4f4" if dunkel else "#26262a"))
+    for i, z in enumerate(zeilen):
+        p.drawText(100, 100 + 62 * i, z)
+    p.end()
+    b.save(str(pfad))
+
+
+BELEG = ["TURMÖL Tankstelle", "Musterweg 1", "4040 Linz", "ATU12345678", "12.12.2026  14:03", "Säule 3   Diesel", "45,20 l  x  1,639 EUR/l", "Summe EUR   74,08", "MWSt 20%   12,35"]
+
+
+def belege_pruefen(tmp, mit_ki=False):
+    """→ [Textzeilen] mit dem, was aus drei erfundenen Bildern gelesen wurde"""
+    from PySide6.QtGui import QPainter, QPdfWriter
+    from . import belege
+    out = []
+    beispielbild(Path(tmp) / "beleg.png", BELEG)
+    beispielbild(Path(tmp) / "tacho.png", ["12:45      21,5 °C", "96 812 km", "trip 432.1"], -1, True)
+    w = QPdfWriter(str(Path(tmp) / "beleg.pdf"))
+    w.setResolution(96)
+    p = QPainter(w)
+    for i, z in enumerate(BELEG):
+        p.drawText(60, 80 + 28 * i, z)
+    p.end()
+    for n in ("beleg.png", "tacho.png", "beleg.pdf"):
+        try:
+            f = belege.auswerten(Path(tmp) / n, [], [(1, 96500)], mit_ki)
+            out.append(f"{n}: {f}")
+        except Exception as e:  # noqa: BLE001 – fehlende Sprachpakete am Bauserver sind kein Fehler im Programm
+            out.append(f"{n}: nicht gelesen ({e})")
+    return out
+
+
+def ki_lauf(ausgabe):
+    """Lädt die kleine KI wirklich und liest damit einen Beleg (nur von Hand auf GitHub gestartet)."""
+    from . import ki
+    zeilen, ok = [], False
+    try:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            os.environ["MONETLY_KI_ORDNER"] = str(Path(tmp) / "ki")
+            from PySide6.QtGui import QGuiApplication
+            app = QGuiApplication([])
+            letzter = [app.applicationName() and ""]
+
+            def melden(t, _a):
+                if t.split(":")[0] != letzter[0]:
+                    letzter[0] = t.split(":")[0]
+                    print(t, flush=True)
+            ki.einrichten(ki.MODELLE[0][0], melden)
+            zeilen.append(f"Eingerichtet: {ki.aktiv()} · {ki.hardware()}")
+            from . import belege, texterkennung as T
+            beispielbild(Path(tmp) / "beleg.png", BELEG)
+            beispielbild(Path(tmp) / "tacho.png", ["12:45      21,5 °C", "96 812 km", "trip 432.1"], -1, True)
+            for n in ("beleg.png", "tacho.png"):
+                roh = ki.beleg_lesen(T.als_bild(Path(tmp) / n, tmp))
+                f = belege.ki_pruefen(roh, [], [], [(1, 96500)])
+                zeilen += [f"{n} roh: {roh}", f"{n} geprüft: {f}"]
+                ok = bool(f and f["sicher"])
+            zeilen.append(f"Entfernt: {ki.entfernen()}")
+    except Exception:  # noqa: BLE001
+        ok = False
+        zeilen.append(traceback.format_exc())
+    Path(ausgabe).write_text("\n".join(zeilen) + ("\nOK\n" if ok else "\nFEHLER\n"), encoding="utf-8")
+    return 0 if ok else 1
+
+
 def lauf(ausgabe):
     zeilen, ok = [], True
     try:
@@ -33,7 +112,8 @@ def lauf(ausgabe):
             rueckblick.pdf(db, 2026, Path(tmp) / "r.pdf", "#157D83")
             assert (Path(tmp) / "r.pdf").stat().st_size > 1000
             zeilen.append(w.backup.run()[1])
-            for name, fn in (("Kurssuche", lambda: kurse.suchen("voestalpine")[:3]), ("Suche mit ISIN", lambda: kurse.suchen("IE00B4L5Y983")[:3]), ("Alte Kurse", lambda: [f(kurse.historie(s, "2026-06-01")) for s in ("VOE.VI", "AAPL") for f in (len, lambda x: x[:1])]),
+            zeilen += belege_pruefen(tmp)
+            for name, fn in (("Tageskurs CZK", lambda: kurse.tageskurs("CZK", "2026-12-06")), ("Kurssuche", lambda: kurse.suchen("voestalpine")[:3]), ("Suche mit ISIN", lambda: kurse.suchen("IE00B4L5Y983")[:3]), ("Alte Kurse", lambda: [f(kurse.historie(s, "2026-06-01")) for s in ("VOE.VI", "AAPL") for f in (len, lambda x: x[:1])]),
                              ("Spritpreise", lambda: (len(sprit.laden()), sprit.laden()[-1])), ("Kurs VOE.VI", lambda: kurse.kurs("VOE.VI")),
                              ("Umrechnung USD", lambda: kurse.in_euro("USD")), ("Update-Prüfung", lambda: updater.neueste()["version"])):
                 try:

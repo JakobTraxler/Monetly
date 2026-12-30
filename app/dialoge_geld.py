@@ -376,6 +376,9 @@ class WertDialog(Dlg):
         if self.stueck:
             self._zeigen()
             self.such.setFocus()
+            if g("isin") and not g("kuerzel"):  # z. B. aus dem Kontoauszug: nur noch den Handelsplatz wählen
+                self.such.setText(g("isin"))
+                self.info.setText("Für den aktuellen Kurs auf „Suchen“ klicken und den Eintrag wählen.")
 
     def _von_hand(self, *_):
         self.kurs.update(kurs=self.hand.wert(), waehrung="EUR", kurs_eur=self.hand.wert(), kurs_zeit=None)
@@ -496,6 +499,38 @@ class NachkaufDialog(Dlg):
         return None
 
 
+class DividendeDialog(Dlg):
+    def __init__(self, parent, db, id_):
+        r = db.one("SELECT * FROM werte WHERE id=?", (id_,))
+        super().__init__(parent, f"{r['name']}: Dividende", "einnahmen", "#16a34a")
+        self.db, self.wert = db, r
+        self.netto, self.brutto, self.d = GeldFeld(None), GeldFeld(None, "freiwillig, vor Steuern"), DatumFeld()
+        letzte = db.wert("SELECT konto_id FROM buchungen WHERE wert_id=? AND konto_id IS NOT NULL ORDER BY id DESC LIMIT 1", (id_,))
+        self.konto = auswahl(liste_aus(db, "konten"), letzte, "Kein Konto")
+        self.info = label("", "hint", True)
+        for t, w in (("Am Konto angekommen", self.netto), ("Brutto", self.brutto), ("Datum", self.d), ("Auf Konto", self.konto), ("", self.info)):
+            self.form.addRow(t, w)
+        self.netto.textChanged.connect(self._zeigen)
+        self.brutto.textChanged.connect(self._zeigen)
+        self._zeigen()
+        self.fertig()
+
+    def _zeigen(self, *_):
+        n, b, m = self.netto.cent(), self.brutto.cent(), R.bestand(self.db, self.wert)[0]
+        t = [f"{zahl(n / 100 / m, 4)} € pro Stück bei {stueck_text(round(m, 6))} Stück"] if n and m else []
+        if n and b:
+            t.append(f"Steuern und Gebühren {euro(b - n)} ({zahl(100 * (b - n) / b, 1)} %)" if b >= n else "Netto ist höher als Brutto. Stimmt das so?")
+        self.info.setText(" · ".join(t) or "Zählt als Einnahme und beim Ertrag dieses Wertpapiers.")
+
+    def speichern(self):
+        if not self.netto.cent() or self.netto.cent() < 0:
+            return "Bitte den Betrag eingeben."
+        with self.db.con:
+            self.db._save("buchungen", dict(art="einnahme", datum=self.d.iso(), betrag=self.netto.cent(), brutto=self.brutto.cent(), text=f"Dividende {self.wert['name']}",
+                                            konto_id=self.konto.currentData(), wert_id=self.wert["id"], kategorie_id=self.db.kategorie("Dividende", "einnahme")))
+        return None
+
+
 class ZahlungDialog(Dlg):
     """Ein Mitzahler hat bezahlt."""
 
@@ -541,6 +576,161 @@ class GrundgehaltDialog(Dlg):
             if self.alt:
                 self.db.con.execute("DELETE FROM grundgehalt WHERE ab=?", (self.alt,))
             self.db.con.execute("INSERT OR REPLACE INTO grundgehalt VALUES(?,?,?,?)", (self.ab.iso(), self.brutto.cent(), self.netto.cent(), text(self.notiz)))
+        return None
+
+
+class BankDialog(Dlg):
+    """Kontoauszug: jede Zeile mit Vorschlag, vor dem Übernehmen alles änderbar."""
+    WAS = [("ausgabe", "Ausgabe"), ("einnahme", "Einnahme"), ("umbuchung", "Umbuchung mit")]
+    FEST = {"verbinden": "Schon eingetragen", "fix": "Fällig: bestätigen", "zahlung": "Mitzahler", "kauf": "Wertpapier-Kauf", "verkauf": "Wertpapier-Verkauf", "dividende": "Dividende"}
+
+    def __init__(self, main, daten):
+        super().__init__(main, f"{daten['bank']} übernehmen", "bank", "#2563eb", 1120)
+        from . import bankimport as B
+        self.main, self.db, self.B, self.d = main, main.db, B, daten
+        us = daten["umsaetze"]
+        h = QHBoxLayout()
+        h.addWidget(label("Gehört zu Konto"))
+        self.konto = QComboBox()
+        self._konten()
+        self.konto.activated.connect(self._konto)
+        h.addWidget(self.konto)
+        h.addSpacing(16)
+        h.addWidget(label("ab"))
+        self.ab = DatumFeld(us[0]["datum"])
+        self.ab.geaendert.connect(self._fuellen)
+        self.ab.setMaximumWidth(160)
+        h.addWidget(self.ab)
+        h.addStretch()
+        self.aussen.addLayout(h)
+        self.info = label("", umbruch=True)
+        self.aussen.addWidget(self.info)
+        t = self.t = QTableWidget(0, 6)
+        t.setHorizontalHeaderLabels(["Datum", "Bezeichnung", "Betrag", "Was ist das?", "Kategorie / Konto", "Hinweis"])
+        t.verticalHeader().hide()
+        t.verticalHeader().setDefaultSectionSize(36)
+        t.setShowGrid(False)
+        t.setMinimumHeight(430)
+        for s, b in ((0, 125), (1, 240), (2, 100), (3, 160), (4, 190)):
+            t.setColumnWidth(s, b)
+        t.horizontalHeader().setStretchLastSection(True)
+        self.aussen.addWidget(t, 1)
+        h = QHBoxLayout()
+        self.saldo = GeldFeld(daten["saldo"][1] if daten["saldo"] else None, "freiwillig")
+        h.addWidget(label("Kontostand laut Bank am"))
+        self.saldo_tag = DatumFeld(daten["saldo"][0] if daten["saldo"] else us[-1]["datum"])
+        h.addWidget(self.saldo_tag)
+        h.addWidget(self.saldo)
+        h.addWidget(label("Damit stimmt der Stand in Monetly danach genau, ohne Extra-Buchung.", "hint"), 1)
+        self.aussen.addLayout(h)
+        self.aussen.addWidget(label("Zugeordnet wird nur, was angehakt ist. Beim nächsten Import erkennt Monetly alles wieder und bucht nichts doppelt. Vorher wird eine Sicherung gemacht."
+                                    + (" Ausgelassen: " + ", ".join(daten["ausgelassen"]) + "." if daten["ausgelassen"] else ""), "hint", True))
+        self.fertig("Übernehmen")
+        self._fuellen()
+
+    def _konten(self, wahl=None):
+        self.konto.clear()
+        self.konto.addItem("Bitte wählen", None)
+        for i, n, s, f in liste_aus(self.db, "konten"):
+            self.konto.addItem(icons.icon(s or "bank", f, 16), n, i)
+        self.konto.addItem(icons.icon("plus", "#6b7280", 16), "Neues Konto …", "neu")
+        if wahl is None:                        # steht der Name der Bank im Kontonamen?
+            wahl = next((i for i, n, _s, _f in liste_aus(self.db, "konten") if self.d["bank"].lower() in n.lower()), None)
+        self.konto.setCurrentIndex(max(0, self.konto.findData(wahl)))
+
+    def _konto(self, _):
+        if self.konto.currentData() == "neu":
+            d = KontoDialog(self, self.db, sparen=False)
+            self._konten(self.db.wert("SELECT MAX(id) FROM konten") if d.exec() else None)
+        self._fuellen()
+
+    def _fuellen(self, *_):
+        k, t = self.konto.currentData(), self.t
+        t.setRowCount(0)
+        self.zeilen = []
+        if not isinstance(k, int):
+            self.info.setText(f"<b>{len(self.d['umsaetze'])} Umsätze</b> vom {datum(self.d['umsaetze'][0]['datum'])} bis {datum(self.d['umsaetze'][-1]['datum'])}. Wähle zuerst das Konto.")
+            return
+        us = [u for u in self.d["umsaetze"] if u["datum"] >= self.ab.iso()]
+        self.B.vorschlagen(self.db, k, us)
+        neu = [u for u in us if u["was"] != "da"]
+        zaehl = {w: sum(u["was"] == w for u in us) for w in ("da", "verbinden", "fix")}
+        self.info.setText(f"<b>Umsätze: {len(us)}</b>  ·  neu: {len(neu) - zaehl['verbinden'] - zaehl['fix']}  ·  schon eingetragen, wird nur verknüpft: {zaehl['verbinden']}  ·  "
+                          f"fällig, wird bestätigt: {zaehl['fix']}  ·  aus früherem Import, ausgeblendet: {zaehl['da']}")
+        kats = {a: liste_aus(self.db, "kategorien", None, "art=?", (a,)) for a in ("ausgabe", "einnahme")}
+        andere = [x for x in liste_aus(self.db, "konten") if x[0] != k]
+        namen = {(r["name"], r["art"]): r["id"] for r in self.db.all("SELECT id, name, art FROM kategorien")}
+        t.setUpdatesEnabled(False)
+        t.setRowCount(len(neu))
+        for i, u in enumerate(neu):
+            a = QTableWidgetItem(datum(u["datum"]))
+            a.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
+            a.setCheckState(Qt.Checked if u["an"] else Qt.Unchecked)
+            n = QTableWidgetItem(u["text"])
+            n.setToolTip(u.get("zweck") or u["text"])
+            b = QTableWidgetItem(euro(u["betrag"], True))
+            b.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            b.setFlags(Qt.ItemIsEnabled)
+            hi = QTableWidgetItem(u["hinweis"])
+            hi.setToolTip(u["hinweis"])
+            hi.setFlags(Qt.ItemIsEnabled)
+            for s, x in ((0, a), (1, n), (2, b), (5, hi)):
+                t.setItem(i, s, x)
+            was, ziel = None, None
+            if u["was"] in self.FEST:
+                f = QTableWidgetItem(self.FEST[u["was"]])
+                f.setFlags(Qt.ItemIsEnabled)
+                t.setItem(i, 3, f)
+            else:
+                was, ziel = QComboBox(), QComboBox()
+                for w, x in self.WAS:
+                    if w != ("einnahme" if u["betrag"] < 0 else "ausgabe"):
+                        was.addItem(x, w)
+                was.setCurrentIndex(max(0, was.findData(u["was"])))
+
+                def zeigen(_=None, u=u, was=was, ziel=ziel):
+                    ziel.clear()
+                    w = was.currentData()
+                    if w == "umbuchung":
+                        ziel.addItem("Welches Konto?", None)
+                        for j, x, s, f in andere:
+                            ziel.addItem(icons.icon(s or "bank", f, 16), x, j)
+                        ziel.setCurrentIndex(max(0, ziel.findData(u["gegenkonto"])))
+                    else:
+                        ziel.addItem("Ohne Kategorie", None)
+                        for j, x, s, f in kats[w]:
+                            ziel.addItem(icons.icon(s or "tag", f, 16), x, j)
+                        ziel.setCurrentIndex(max(0, ziel.findData(namen.get(u["kategorie"])) if u["kategorie"] else 0))
+                zeigen()
+                was.activated.connect(zeigen)
+                t.setCellWidget(i, 3, was)
+                t.setCellWidget(i, 4, ziel)
+            self.zeilen.append((u, was, ziel))
+        t.setUpdatesEnabled(True)
+
+    def speichern(self):
+        k = self.konto.currentData()
+        if not isinstance(k, int):
+            return "Bitte zuerst das Konto wählen."
+        out = []
+        for i, (u, was, ziel) in enumerate(self.zeilen):
+            v = dict(u, an=self.t.item(i, 0).checkState() == Qt.Checked, text=self.t.item(i, 1).text().strip() or u["text"])
+            if was is not None:
+                v["was"] = was.currentData()
+                v["gegenkonto" if v["was"] == "umbuchung" else "kategorie"] = ziel.currentData()
+                if v["an"] and v["was"] == "umbuchung" and not ziel.currentData():
+                    return f"„{v['text']}“: Bitte das andere Konto wählen oder die Zeile abhaken."
+            out.append(v)
+        s = (self.saldo_tag.iso(), self.saldo.cent()) if self.saldo.cent() is not None else None
+        if not any(v["an"] for v in out) and not s:
+            return "Es ist nichts angehakt."
+        try:
+            if self.main.backup.has_data():
+                self.main.backup._safety_backup()
+            n = self.B.uebernehmen(self.db, k, out, s)
+        except Exception as e:  # noqa: BLE001
+            return f"Es wurde nichts übernommen: {e}"
+        QMessageBox.information(self, "Kontoauszug übernommen", f"{n['neu']} neue Buchungen, {n['verbunden']} verknüpft, {n['bestaetigt']} fällige Zahlungen bestätigt.")
         return None
 
 

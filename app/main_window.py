@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHB
 from . import dialoge as D
 from . import dialoge_fahrzeug as DF
 from . import dialoge_geld as DG
-from . import handy, icons, kurse, sprit, stil
+from . import handy, icons, ki, kurse, sprit, stil
 from . import rechnen as R
 from . import theme as T
 from .backup import BackupManager
@@ -115,7 +115,7 @@ class MainWindow(QMainWindow):
         self.b_update = knopf("", self._update_klick, "import", "primary")
         self.b_update.hide()
         sl.addWidget(self.b_update)
-        for t, s, fn, tip in (("  Suchen", "suche", self.suchen, f"Überall suchen ({STRG}+K)"), ("  Importieren …", "import", self.importieren, "Auto-Kosten- oder Finanz-Excel übernehmen"),
+        for t, s, fn, tip in (("  Suchen", "suche", self.suchen, f"Überall suchen ({STRG}+K)"), ("  Importieren …", "import", self.importieren, "Kontoauszug, Auto-Kosten- oder Finanz-Excel übernehmen"),
                               ("  Exportieren …", "export", self.exportieren, "Alle Daten als Excel-Datei")):
             sl.addWidget(knopf(t, fn, s, tip=tip))
         v = QLabel(f"Version {VERSION}")
@@ -318,7 +318,7 @@ class MainWindow(QMainWindow):
 
     def _kopie(self, i):
         r = dict(self.db.one("SELECT * FROM buchungen WHERE id=?", (i,)))
-        for k in ("id", "datum", "km", "fixkosten_id", "stueck"):
+        for k in ("id", "datum", "km", "fixkosten_id", "stueck", "bank_id"):
             r.pop(k)
         self.neue_buchung(r["art"], r)
 
@@ -367,20 +367,29 @@ class MainWindow(QMainWindow):
         D.SucheDialog(self).exec()
 
     def importieren(self):
-        """Erkennt selbst, ob es eine Auto-Kosten- oder eine Finanz-Excel ist; enthält sie beides, kommt beides nacheinander."""
+        """Erkennt selbst, was es ist: Kontoauszug, Auto-Kosten- oder Finanz-Excel; enthält eine Excel beides, kommt beides nacheinander."""
         f = D.datei_waehlen(self)
         if not f:
             return
-        from . import excelimport, finanzimport
+        from . import bankimport, excelimport, finanzimport
+        a, g = dict.fromkeys(("tanken", "kosten", "service"), ()), dict.fromkeys(("gehalt", "grund", "posten"), ())
         try:
-            a, g = excelimport.lesen(f), finanzimport.lesen(f)
+            if f.lower().endswith((".xlsx", ".xlsm")):
+                a, g = excelimport.lesen(f), finanzimport.lesen(f)
+            if not any(list(a[k]) for k in ("tanken", "kosten", "service")) and not any(g[k] for k in ("gehalt", "grund", "posten")):
+                if self.dialog(DG.BankDialog(self, bankimport.lesen(f))):
+                    self.go("buchungen")
+                return
+        except bankimport.BankFehler as e:
+            QMessageBox.information(self, "Importieren", str(e))
+            return
         except Exception as e:  # noqa: BLE001
-            QMessageBox.warning(self, "Excel importieren", f"Diese Datei lässt sich nicht lesen:\n{e}")
+            QMessageBox.warning(self, "Importieren", f"Diese Datei lässt sich nicht lesen:\n{e}")
             return
         autos, geld = any(a[k] for k in ("tanken", "kosten", "service")), any(g[k] for k in ("gehalt", "grund", "posten"))
         if geld and self.dialog(DG.FinanzImportDialog(self, g)):
             self.go("fixkosten")
-        if (autos or not geld) and self.dialog(D.ImportDialog(self, a)):
+        if autos and self.dialog(D.ImportDialog(self, a)):
             self.go("fahrzeuge")
 
     def exportieren(self):
@@ -534,6 +543,7 @@ class MainWindow(QMainWindow):
                 if not self._zu:
                     e.ignore()
                     return
+            ki.dienst.stop()
             self.db.close()
         e.accept()
 

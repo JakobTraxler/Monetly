@@ -293,3 +293,121 @@ def test_export(fenster, auto_id, tmp_path):
     excel(fenster.db, tmp_path / "x.xlsx")
     c = load_workbook(tmp_path / "x.xlsx")["Buchungen"]["C2"]
     assert c.value == "=1+1" and c.data_type == "s"
+
+
+def test_tanken_in_kronen(fenster, auto_id):
+    db = fenster.db
+    d = D.TankDialog(fenster, db, auto_id)
+    d.km.setText("1000")
+    d._uebernehmen(dict(art="beleg", datum="2026-11-03", liter=38.5, preis=36.9, betrag=1420.65, waehrung="CZK", betreiber="Benzina", ort="Vyšší Brod", land="CZ", sicher=True))
+    assert d.betrag.text() == "1.420,65 Kč" and d.speichern()        # Kurs fehlt noch
+    d.kurs.k.setText("25")
+    assert d.eur.cent() == 5683 and d.speichern() is None
+    b, t = db.one("SELECT * FROM buchungen"), db.one("SELECT * FROM tankungen")
+    assert (b["betrag"], b["fremd"], b["fremd_waehrung"], b["datum"], t["preis"], t["land"]) == (5683, 142065, "CZK", "2026-11-03", 1476, "CZ")
+    e = D.TankDialog(fenster, db, id_=t["id"])
+    assert e.betrag.cent() == 142065 and e.eur.cent() == 5683 and e.speichern() is None
+    a = D.BuchungDialog(fenster, db, "ausgabe")
+    a.fremd_w.setCurrentIndex(a.fremd_w.findData("CZK"))
+    a.kurs.k.setText("25")
+    a.fremd_b.setText("250")
+    a._umrechnen()
+    assert a.betrag.cent() == 1000 and a.speichern() is None
+    e = D.BuchungDialog(fenster, db, id_=a.id_)
+    assert e.fremd_b.cent() == 25000 and e.fremd_w.currentData() == "CZK"
+
+
+def test_foto_wird_nur_vorgeschlagen(fenster, auto_id, tmp_path, monkeypatch):
+    import time
+    from PySide6.QtWidgets import QApplication, QPushButton
+    from app import belege, texterkennung
+    monkeypatch.setattr(texterkennung, "moeglich", lambda: True)
+    monkeypatch.setattr(belege, "auswerten", lambda *_a: dict(art="tacho", km=54321, fahrzeug_id=auto_id, sicher=True))
+    f = tmp_path / "t.jpg"
+    f.write_bytes(b"x")
+    d = D.TankDialog(fenster, fenster.db, auto_id)
+    d.dateien.dazu([str(f)])
+    for _ in range(100):
+        QApplication.processEvents()
+        k = [b for b in d.findChildren(QPushButton) if b.text() == "Übernehmen"]
+        if k:
+            break
+        time.sleep(0.02)
+    assert d.km.text() == ""
+    k[0].click()
+    assert d.km.ganz() == 54321
+
+
+def test_bankdialog_und_dividende(fenster, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    monkeypatch.setattr(QMessageBox, "information", lambda *a: None)
+    db = fenster.db
+    k = db.save("konten", dict(name="Giro"))
+    db.save("konten", dict(name="Spar"))
+    u = [dict(datum="2026-05-02", betrag=-500, text="Laden", id="a"), dict(datum="2026-05-03", betrag=-700, text="Übertrag", id="b"), dict(datum="2026-05-04", betrag=900, text="X", id="c")]
+    d = DG.BankDialog(fenster, dict(bank="Kontoauszug", umsaetze=u, saldo=("2026-05-04", 1000), ausgelassen=[]))
+    assert d.speichern()                                          # Konto fehlt
+    d.konto.setCurrentIndex(d.konto.findData(k))
+    d._fuellen()
+    was, ziel = d.zeilen[1][1:]
+    was.setCurrentIndex(was.findData("umbuchung"))
+    was.activated.emit(was.currentIndex())
+    assert "Konto" in d.speichern()
+    ziel.setCurrentIndex(1)
+    assert d.speichern() is None and R.kontostand(db, k) == 1000 and db.wert("SELECT COUNT(*) FROM buchungen") == 3
+    w = db.save("werte", dict(name="ETF", art="etf", menge=10, einstand=1000, kurs_eur=2.0, seit="2026-01-01"))
+    v = DG.DividendeDialog(fenster, db, w)
+    v.netto.setText("7,25")
+    v.brutto.setText("10")
+    assert "27,5 %" in v.info.text() and v.speichern() is None
+    assert R.bestand(db, db.one("SELECT * FROM werte")) == (10, 1000) and R.dividenden(db, w) == 725
+    fenster.go("vermoegen")
+    fenster.seiten["vermoegen"]._linie(f"w{w}", False)
+
+
+def test_service_mappe(fenster, auto_id, tmp_path):
+    from PySide6.QtGui import QColor, QImage
+    from app import servicemappe
+    db = fenster.db
+    b = QImage(400, 300, QImage.Format_RGB32)
+    b.fill(QColor("red"))
+    b.save(str(tmp_path / "f.png"))
+    r = db.save("reparaturen", dict(fahrzeug_id=auto_id, name="Bremsen <vorne>", datum="2026-01-01", km=1000))
+    db.save("teile", dict(reparatur_id=r, name="Scheiben", menge="2", preis=5000))
+    db.datei_hinzufuegen(tmp_path / "f.png", reparatur_id=r)
+    db.save("reparaturen", dict(fahrzeug_id=auto_id, name="Geplantes", status="geplant"))
+    assert servicemappe.erzeugen(db, auto_id, tmp_path / "m.pdf", "#157D83", kosten=True) == (1, 1)
+    assert (tmp_path / "m.pdf").stat().st_size > 3000
+
+
+def test_ki_einrichtung_ohne_download(fenster, tmp_path, monkeypatch):
+    from app import ki
+    from app.einstellungen import KiDialog
+    monkeypatch.setenv("MONETLY_KI_ORDNER", str(tmp_path / "ki"))
+    assert not ki.aktiv()
+    d = KiDialog(fenster)
+    monkeypatch.setattr(ki, "einrichten", lambda *_a: (_ for _ in ()).throw(ki.KiFehler("Keine Verbindung")))
+    d._fortschritt("lädt", 0.5)
+    d._fertig("Keine Verbindung")
+    assert d.los.isEnabled() and "Keine" in d.text.text()
+    ki.merken(x=1)
+    assert ki.entfernen() and not ki.ordner().exists()
+
+
+def test_hohes_fenster_wird_scrollbar(fenster, auto_id):
+    from PySide6.QtWidgets import QApplication
+    d = D.TankDialog(fenster, fenster.db, auto_id)
+    d.show()
+    d.w.setCurrentIndex(1)
+    d.dateien.setMinimumHeight(1200)                              # größer als jeder Bildschirm
+    d.adjustSize()
+    QApplication.processEvents()
+    assert d.rolle is not None and d.height() <= d.screen().availableGeometry().height()
+    d.w.setCurrentIndex(0)
+    d.km.setText("5000")
+    d.liter.setText("10")
+    d._rechnen("liter")
+    d.preis.setText("1,5")
+    d._rechnen("preis")
+    assert d.speichern() is None
+    d.close()

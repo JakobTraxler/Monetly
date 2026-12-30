@@ -1,6 +1,7 @@
 """Alle Eingabefenster."""
 import json
 from datetime import date
+from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QLineEdit, QListWidget,
@@ -8,8 +9,8 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QHBox
                                QVBoxLayout, QWidget)
 
 from . import rechnen as R
-from .core import ARTEN, FAHRZEUGARTEN, cent_lesen, datum, euro, zahl
-from .widgets import (DateienFeld, DatumFeld, Dlg, GeldFeld, MitzahlerFeld, SymbolFeld, ZahlFeld, auswahl, fragen, icons, knopf, label,
+from .core import ARTEN, Config, FAHRZEUGARTEN, cent_lesen, datum, euro, zahl
+from .widgets import (WAEHRUNGEN, DateienFeld, DatumFeld, Dlg, GeldFeld, KursFeld, MitzahlerFeld, SymbolFeld, ZahlFeld, auswahl, fragen, geld, icons, knopf, label,
                       liste_aus)
 
 ART_SYMBOL = {"ausgabe": ("ausgaben", "#dc2626"), "einnahme": ("einnahmen", "#16a34a"), "sparen": ("sparschwein", "#7c3aed"),
@@ -95,7 +96,7 @@ class BuchungDialog(Dlg):
         self.form.addRow("Bezeichnung", self.text)
         self.form.addRow("Datum", self.datum)
         self.kat = self.fz = self.km = self.ziel = self.zielkonto = self.entnahme = self.einmalig = self.mit = self.erspart = None
-        self.brutto = self.sonder = self.wert = self.stueck = self.stich = None
+        self.brutto = self.sonder = self.wert = self.stueck = self.stich = self.fremd_w = None
         self.mehr = []                          # Felder, die erst „Mehr“ zeigt
         if self.art in ("ausgabe", "einnahme"):
             self.kat = auswahl(liste_aus(db, "kategorien", g("kategorie_id"), "art=?", (self.art,)), g("kategorie_id"), "Ohne Kategorie")
@@ -160,6 +161,23 @@ class BuchungDialog(Dlg):
             self._mehr("Wer zahlt mit?", self.mit, alt)
             self._mehr("Mein Anteil", self.anteil, alt or g("anteil") is not None)
             self._mehr("", self.erspart, g("erspart"))
+            self.fremd_w = QComboBox()
+            for w in WAEHRUNGEN:
+                self.fremd_w.addItem("keine" if w == "EUR" else w, w)
+            self.fremd_w.setCurrentIndex(max(0, self.fremd_w.findData(g("fremd_waehrung") or "EUR")))
+            self.fremd_b = GeldFeld(g("fremd"), "Betrag in Fremdwährung", g("fremd_waehrung") or "EUR")
+            z = QWidget()
+            h = QHBoxLayout(z)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.addWidget(self.fremd_w)
+            h.addWidget(self.fremd_b, 1)
+            self.kurs = KursFeld(self.datum.iso, g("fremd_kurs"), g("fremd_waehrung") or "CZK")
+            self._mehr("Fremdwährung", z, g("fremd_waehrung"))
+            self.form.addRow("Wechselkurs", self.kurs)
+            self.fremd_w.currentIndexChanged.connect(self._fremd)
+            self.fremd_b.textEdited.connect(self._umrechnen)
+            self.kurs.geaendert.connect(self._umrechnen)
+            self._fremd()
             self._mehr("", self.einmalig, g("einmalig"))
             self.mit.geaendert.connect(self._anteil)
             self.betrag.textChanged.connect(self._anteil)
@@ -202,6 +220,19 @@ class BuchungDialog(Dlg):
         elif not self.anteil.isEnabled():
             self.anteil.clear()
         self.anteil.setEnabled(not self.mit.zeilen)
+
+    def _fremd(self, *_):
+        w = self.fremd_w.currentData()
+        self.fremd_b.setVisible(w != "EUR")
+        self.form.setRowVisible(self.kurs, w != "EUR")
+        if w != "EUR":
+            self.fremd_b.setzen(self.fremd_b.cent(), w)
+            self.kurs.setze_waehrung(w)
+
+    def _umrechnen(self, *_):
+        k, b = self.kurs.wert(), self.fremd_b.cent()
+        if self.fremd_w.currentData() != "EUR" and k and b:
+            self.betrag.setzen(round(b / k))
 
     def _abzug(self, *_):
         if self.brutto is None:
@@ -296,6 +327,9 @@ class BuchungDialog(Dlg):
             if a is not None and not 0 <= a <= b:
                 return "Die Mitzahler zahlen zusammen mehr als den ganzen Betrag." if personen else "Dein Anteil muss zwischen 0 und dem Betrag liegen."
             w.update(anteil=a, einmalig=int(self.einmalig.isChecked()), erspart=int(self.erspart.isChecked()))
+            fw, fb = self.fremd_w.currentData(), self.fremd_b.cent()
+            an = fw != "EUR" and fb
+            w.update(fremd=fb if an else None, fremd_waehrung=fw if an else None, fremd_kurs=round(fb / b, 5) if an else None)
         with self.db.con:
             i = self.db._save("buchungen", w, self.id_)
             if self.mit is not None:
@@ -313,19 +347,26 @@ def stueck_text(m):
 
 class TankDialog(Dlg):
     def __init__(self, parent, db, fahrzeug=None, id_=None):
-        r = db.one("SELECT t.*, b.datum, b.betrag, b.notiz, b.konto_id FROM tankungen t JOIN buchungen b ON b.id=t.buchung_id "
+        r = db.one("SELECT t.*, b.datum, b.betrag, b.notiz, b.konto_id, b.fremd, b.fremd_waehrung, b.fremd_kurs FROM tankungen t JOIN buchungen b ON b.id=t.buchung_id "
                    "WHERE t.id=?", (id_,)) if id_ else None
-        super().__init__(parent, "Tankung bearbeiten" if id_ else "Tanken", "zapfsaeule", "#b45309", 560)
+        super().__init__(parent, "Tankung bearbeiten" if id_ else "Tanken", "zapfsaeule", "#b45309", 600)
         self.db, self.id_, self.r = db, id_, r
         if not fahrzeug and not r:
             fahrzeug = db.wert("SELECT fahrzeug_id FROM tankungen ORDER BY id DESC LIMIT 1")
         fw = r["fahrzeug_id"] if r else fahrzeug
+        wae = (r["fremd_waehrung"] if r else None) or "EUR"
         self.fz = auswahl(liste_aus(db, "fahrzeuge", fw), fw)
         self.datum = DatumFeld(r["datum"] if r else None)
         self.km = ZahlFeld(r["km"] if r else None)
         self.liter = ZahlFeld(r["ml"] / 1000 if r else None, "z. B. 45,20", 2)
-        self.preis = ZahlFeld(r["preis"] / 1000 if r else None, "z. B. 1,639", 3)
-        self.betrag = GeldFeld(r["betrag"] if r else None, "wird ausgerechnet")
+        self.preis = ZahlFeld((r["fremd"] / 100 / (r["ml"] / 1000) if wae != "EUR" else r["preis"] / 1000) if r else None, "z. B. 1,639", 3)
+        self.betrag = GeldFeld((r["fremd"] if wae != "EUR" else r["betrag"]) if r else None, "wird ausgerechnet", wae)
+        self.w = QComboBox()
+        for k, z in WAEHRUNGEN.items():
+            self.w.addItem("Euro" if k == "EUR" else f"{k} ({z})" if z != k else k, k)
+        self.w.setCurrentIndex(max(0, self.w.findData(wae)))
+        self.kurs = KursFeld(self.datum.iso, r["fremd_kurs"] if r else None, wae if wae != "EUR" else "CZK")
+        self.eur = GeldFeld(r["betrag"] if r and wae != "EUR" else None, "was am Konto abgebucht wird")
         self.voll = QCheckBox("Vollgetankt")
         self.voll.setChecked(bool(r["voll"]) if r else True)
         self.voll.setToolTip("Nur von Volltankung zu Volltankung lässt sich der Verbrauch genau rechnen.\nTeilbetankungen zählen beim nächsten Mal mit.")
@@ -338,14 +379,18 @@ class TankDialog(Dlg):
         self.konto = auswahl(liste_aus(db, "konten", r["konto_id"] if r else None), r["konto_id"] if r else None, "Kein Konto")
         self.notiz = notizfeld(r["notiz"] if r else "")
         self.info = label("", "bannerLocked", True)
+        self.funde = QVBoxLayout()              # Vorschläge aus Fotos
+        self.aussen.insertLayout(1, self.funde)
+        self.dateien = DateienFeld(db, "buchung_id", r["buchung_id"] if r else None)
+        self.dateien.neue_dateien.connect(self._lesen)
+        self.form.addRow("Beleg und Tacho", self.dateien)
         for t, w in (("Fahrzeug", self.fz), ("Datum", self.datum), ("km-Stand", self.km), ("Liter", self.liter), ("Preis pro Liter", self.preis),
-                     ("Betrag", self.betrag), ("", self.voll), ("", self.info), ("Tankstelle", self.betreiber), ("Ort", self.ort), ("Land", self.land)):
+                     ("Betrag", self.betrag), ("Währung", self.w), ("Wechselkurs", self.kurs), ("In Euro", self.eur), ("", self.voll), ("", self.info),
+                     ("Tankstelle", self._wo())):
             self.form.addRow(t, w)
         if db.wert("SELECT COUNT(*) FROM konten"):
             self.form.addRow("Konto", self.konto)
         self.form.addRow("Notiz", self.notiz)
-        self.dateien = DateienFeld(db, "buchung_id", r["buchung_id"] if r else None)
-        self.form.addRow("Beleg", self.dateien)
         orte = db.all("SELECT betreiber, ort, land FROM tankungen WHERE ort IS NOT NULL OR betreiber IS NOT NULL "
                       "GROUP BY betreiber, ort ORDER BY MAX(id) DESC LIMIT 4") if not id_ else []
         if orte:
@@ -354,16 +399,105 @@ class TankDialog(Dlg):
         self.liter.textEdited.connect(lambda *_: self._rechnen("liter"))
         self.preis.textEdited.connect(lambda *_: self._rechnen("preis"))
         self.betrag.textEdited.connect(lambda *_: self._rechnen("betrag"))
+        self.w.currentIndexChanged.connect(self._waehrung)
+        self.kurs.geaendert.connect(self._umrechnen)
+        self.eur.textEdited.connect(self._zeigen)
         for s in (self.km.textChanged, self.fz.currentIndexChanged, self.datum.geaendert, self.voll.toggled):
             s.connect(self._zeigen)
         self.fertig()
+        self._waehrung()
         self._zeigen()
         self.km.setFocus()
+
+    def _wo(self):
+        w = QWidget()
+        h = QHBoxLayout(w)
+        h.setContentsMargins(0, 0, 0, 0)
+        self.betreiber.setPlaceholderText("Name")
+        self.ort.setPlaceholderText("Ort")
+        self.land.setToolTip("Land")
+        for x, s in ((self.betreiber, 3), (self.ort, 3), (self.land, 1)):
+            h.addWidget(x, s)
+        return w
 
     def _ort(self, o):
         self.betreiber.setText(o["betreiber"] or "")
         self.ort.setText(o["ort"] or "")
         self.land.setCurrentText(o["land"] or "")
+
+    # ------------------------------------------------------------ Fotos lesen
+    def _lesen(self, dateien):
+        """Neue Fotos im Hintergrund lesen. Eingetragen wird erst mit „Übernehmen“."""
+        from . import belege, ki, kurse, texterkennung
+        if not texterkennung.moeglich() or not Config().get("belege_lesen", True):
+            return
+        orte = belege.bekannte_orte(self.db)
+        fz = [(f["id"], R.aktueller_km(self.db, f["id"])) for f in self.db.all("SELECT id FROM fahrzeuge WHERE archiv=0")]
+        mit_ki = ki.aktiv()
+        for d in [x for x in dateien if belege.lesbar(x)][:6]:
+            zeile = QWidget()
+            h = QHBoxLayout(zeile)
+            h.setContentsMargins(0, 0, 0, 0)
+            t = label(f"„{Path(d).name}“ wird gelesen" + (", die KI kann beim ersten Mal eine Minute brauchen …" if mit_ki else " …"), "infoText", True)
+            h.addWidget(t, 1)
+            self.funde.addWidget(zeile)
+
+            def da(f, t=t, h=h, d=d):
+                if f["art"] is None:
+                    t.setText(f"„{Path(d).name}“: Weder Tankbeleg noch Tacho erkannt." + ("" if mit_ki else " Mit der freiwilligen KI (Einstellungen → Belege lesen) klappt es öfter."))
+                    return
+                t.setText(self._fundtext(f))
+                b = knopf("Übernehmen", lambda: (self._uebernehmen(f), b.setText("Übernommen"), b.setEnabled(False)), art="primary")
+                b.setAutoDefault(False)
+                h.addWidget(b)
+            kurse.im_hintergrund(self, lambda d=d: belege.auswerten(d, orte, fz, mit_ki), da, lambda x, t=t: t.setText(x), eigener_text=True)
+
+    def _fundtext(self, f):
+        pr = "" if f["sicher"] else "  <b>Bitte prüfen.</b>"
+        if f["art"] == "tacho":
+            n = self.db.wert("SELECT name FROM fahrzeuge WHERE id=?", (f["fahrzeug_id"],)) if f["fahrzeug_id"] else None
+            return f"Tacho: <b>{zahl(f['km'])} km</b>" + (f" ({n})" if n else "") + pr
+        t = [datum(f["datum"]) if f["datum"] else "", f"<b>{zahl(f['liter'], 2)} l</b>", f"{zahl(f['preis'], 3)} pro Liter", f"<b>{geld(round(f['betrag'] * 100), f['waehrung'])}</b>",
+             " ".join(x for x in (f["betreiber"], f["ort"]) if x)]
+        return "Beleg: " + " · ".join(x for x in t if x) + pr
+
+    def _uebernehmen(self, f):
+        if f["art"] == "tacho":
+            if f["fahrzeug_id"]:
+                self.fz.setCurrentIndex(max(0, self.fz.findData(f["fahrzeug_id"])))
+            self.km.setText(zahl(f["km"]))
+            return
+        self.w.setCurrentIndex(max(0, self.w.findData(f["waehrung"])))
+        if f["datum"]:
+            from PySide6.QtCore import QDate
+            self.datum.d.setDate(QDate.fromString(f["datum"], "yyyy-MM-dd"))
+        self.liter.setText(zahl(f["liter"], 2))
+        self.preis.setText(zahl(f["preis"], 3))
+        self.betrag.setzen(round(f["betrag"] * 100))
+        self._auto = None
+        for w, k in ((self.betreiber, "betreiber"), (self.ort, "ort")):
+            if f[k]:
+                w.setText(f[k])
+        if f["land"]:
+            self.land.setCurrentText(f["land"])
+        self._umrechnen()
+        self._zeigen()
+
+    # ------------------------------------------------------------ Rechnen
+    def _waehrung(self, *_):
+        w = self.w.currentData()
+        self.betrag.setzen(self.betrag.cent(), w)
+        self.preis.setPlaceholderText("z. B. 1,639" if w == "EUR" else f"in {w}")
+        for x in (self.kurs, self.eur):
+            self.form.setRowVisible(x, w != "EUR")
+        if w != "EUR":
+            self.kurs.setze_waehrung(w)
+        QTimer.singleShot(0, self.adjustSize)
+
+    def _umrechnen(self, *_):
+        k, b = self.kurs.wert(), self.betrag.cent()
+        if self.w.currentData() != "EUR" and k and b:
+            self.eur.setzen(round(b / k))
 
     def _rechnen(self, feld):
         """Aus zwei Werten den dritten ausrechnen; selbst Eingetipptes wird nie überschrieben, außer der Betrag folgt Liter × Preis."""
@@ -374,10 +508,11 @@ class TankDialog(Dlg):
             self.preis.setText(zahl(b / 100 / li, 3))
             self._auto = "preis"
         elif feld != "betrag" and li and p and self._auto != "preis":
-            self.betrag.setText(euro(round(li * p * 100 + 1e-7)))
+            self.betrag.setzen(round(li * p * 100 + 1e-7))
             self._auto = "betrag"
         elif feld == "liter" and self._auto == "preis" and li and b:
             self.preis.setText(zahl(b / 100 / li, 3))
+        self._umrechnen()
         self._zeigen()
 
     def _zeigen(self, *_):
@@ -387,6 +522,8 @@ class TankDialog(Dlg):
         stand = R.aktueller_km(self.db, f)
         self.km.setPlaceholderText(f"zuletzt {zahl(stand)}" if stand else "")
         teile = []
+        if self.w.currentData() != "EUR" and self.eur.cent() and self.liter.wert():
+            teile.append(f"{zahl(self.eur.cent() / 100 / self.liter.wert(), 3)} € pro Liter")
         if km is not None:
             bid = self.r["buchung_id"] if self.r else None
             p = R.km_problem(self.db, f, d, km, bid)
@@ -405,7 +542,7 @@ class TankDialog(Dlg):
         self.form.setRowVisible(self.info, bool(teile))
 
     def speichern(self):
-        km, li, p, b = self.km.ganz(), self.liter.wert(), self.preis.wert(), self.betrag.cent()
+        km, li, p, b, w = self.km.ganz(), self.liter.wert(), self.preis.wert(), self.betrag.cent(), self.w.currentData()
         if self.fz.currentData() is None:
             return "Bitte zuerst ein Fahrzeug anlegen."
         if not km or km < 0:
@@ -414,13 +551,20 @@ class TankDialog(Dlg):
             return "Bitte Liter und Preis (oder Betrag) eingeben."
         if self.db.one("SELECT 1 FROM tankungen WHERE fahrzeug_id=? AND km=? AND id IS NOT ?", (self.fz.currentData(), km, self.id_)):
             return "Bei diesem km-Stand gibt es schon eine Tankung."
-        if abs(li * p * 100 - b) > 5 and not fragen(self, "Betrag prüfen", f"{zahl(li, 2)} l × {zahl(p, 3)} € ergibt "
-                                                    f"{euro(round(li * p * 100))}, eingetragen sind {euro(b)}.", "Trotzdem speichern"):
+        if abs(li * p * 100 - b) > (5 if w == "EUR" else 100) and not fragen(
+                self, "Betrag prüfen", f"{zahl(li, 2)} l × {zahl(p, 3)} ergibt {geld(round(li * p * 100), w)}, eingetragen sind {geld(b, w)}.", "Trotzdem speichern"):
             return "Liter, Preis und Betrag passen nicht zusammen."
+        fremd = {}
+        preis, eur = round(p * 1000), b
+        if w != "EUR":
+            eur = self.eur.cent()
+            if not eur or eur < 0:
+                return "Bitte den Wechselkurs oder den Betrag in Euro eingeben."
+            fremd, preis = dict(fremd=b, fremd_waehrung=w, fremd_kurs=round(b / eur, 5)), round(eur * 10 / li)
         bid = self.db.tankung_speichern(dict(
-            fahrzeug_id=self.fz.currentData(), datum=self.datum.iso(), km=km, ml=round(li * 1000), preis=round(p * 1000), betrag=b,
+            fahrzeug_id=self.fz.currentData(), datum=self.datum.iso(), km=km, ml=round(li * 1000), preis=preis, betrag=eur,
             voll=self.voll.isChecked(), ort=text(self.ort), land=self.land.currentText().strip().upper() or None, betreiber=text(self.betreiber),
-            konto_id=self.konto.currentData(), notiz=text(self.notiz)), self.id_)
+            konto_id=self.konto.currentData(), notiz=text(self.notiz), **fremd), self.id_)
         self.dateien.uebernehmen(bid)
         return None
 
@@ -636,7 +780,7 @@ class ImportDialog(Dlg):
 
 
 def datei_waehlen(main):
-    f, _ = QFileDialog.getOpenFileName(main, "Excel wählen", "", "Excel (*.xlsx *.xlsm)")
+    f, _ = QFileDialog.getOpenFileName(main, "Excel oder Kontoauszug wählen", "", "Excel und Kontoauszug (*.xlsx *.xlsm *.csv *.xml *.ofx *.pdf);;Alle Dateien (*)")
     return f
 
 

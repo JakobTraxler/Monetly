@@ -13,7 +13,7 @@ import uuid
 from datetime import date
 from pathlib import Path
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 APP_TITLE = "Monetly"
 ASSETS = Path(__file__).parent / "assets"
 MONATE = ["Jänner", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November",
@@ -203,6 +203,16 @@ def _schritt_2(con):
     con.execute("DELETE FROM service")                    # Inhalt steht jetzt in reparaturen/teile; Tabelle bleibt leer bestehen
 
 
+SCHRITT_3 = """
+ALTER TABLE buchungen ADD COLUMN fremd INTEGER;
+ALTER TABLE buchungen ADD COLUMN fremd_waehrung TEXT;
+ALTER TABLE buchungen ADD COLUMN fremd_kurs REAL;
+ALTER TABLE buchungen ADD COLUMN bank_id TEXT;
+ALTER TABLE zahlungen ADD COLUMN bank_id TEXT;
+CREATE INDEX i_buch_bank ON buchungen(bank_id);
+CREATE INDEX i_buch_wert ON buchungen(wert_id);
+"""
+
 # Neue Schritte nur HINTEN anhängen, bestehende nie ändern: user_version = Anzahl erledigter Schritte.
 MIGRATIONEN = ["""
 CREATE TABLE konten(id INTEGER PRIMARY KEY, name TEXT NOT NULL, symbol TEXT, farbe TEXT, start INTEGER NOT NULL DEFAULT 0,
@@ -239,7 +249,7 @@ CREATE TABLE verlauf(datum TEXT PRIMARY KEY, konten INTEGER NOT NULL, papiere IN
 CREATE INDEX i_buch_datum ON buchungen(datum);
 CREATE INDEX i_buch_fz ON buchungen(fahrzeug_id);
 CREATE INDEX i_tank_fz ON tankungen(fahrzeug_id, km);
-""", _schritt_2]
+""", _schritt_2, SCHRITT_3]
 
 # Vermögenswerte: art → (Bezeichnung, Symbol, Farbe, hat Stückzahl und Kurs)
 WERTARTEN = {"aktie": ("Aktie", "verlauf", "#2563eb", True), "etf": ("ETF / Fonds", "diagramm", "#7c3aed", True),
@@ -248,7 +258,7 @@ WERTARTEN = {"aktie": ("Aktie", "verlauf", "#2563eb", True), "etf": ("ETF / Fond
 
 START_KATEGORIEN = [
     ("Gehalt", "einnahme", "gehalt", "#16a34a"), ("Sonderzahlung", "einnahme", "stern", "#0d9488"),
-    ("Zivildienst / Bundesheer", "einnahme", "schild", "#65a30d"), ("Verkauf", "einnahme", "tag", "#65a30d"), ("Sonstige Einnahme", "einnahme", "geld", "#6b7280"),
+    ("Zivildienst / Bundesheer", "einnahme", "schild", "#65a30d"), ("Verkauf", "einnahme", "tag", "#65a30d"), ("Dividende", "einnahme", "verlauf", "#7c3aed"), ("Zinsen", "einnahme", "bank", "#2563eb"), ("Sonstige Einnahme", "einnahme", "geld", "#6b7280"),
     ("Wohnen", "ausgabe", "haus", "#2563eb"), ("Lebensmittel", "ausgabe", "einkauf", "#16a34a"),
     ("Essen gehen", "ausgabe", "essen", "#ea580c"), ("Versicherung", "ausgabe", "schild", "#0891b2"),
     ("Handy & Internet", "ausgabe", "wlan", "#7c3aed"), ("Abos & Mitgliedschaften", "ausgabe", "wiederholen", "#db2777"),
@@ -381,7 +391,8 @@ class Database:
         fz = self.one("SELECT name FROM fahrzeuge WHERE id=?", (w["fahrzeug_id"],))
         ort = w.get("betreiber") or w.get("ort")
         b = dict(art="ausgabe", datum=w["datum"], betrag=w["betrag"], text=f"Tanken {fz['name']}" + (f" – {ort}" if ort else ""),
-                 fahrzeug_id=w["fahrzeug_id"], km=w["km"], konto_id=w.get("konto_id"), notiz=w.get("notiz"))
+                 fahrzeug_id=w["fahrzeug_id"], km=w["km"], konto_id=w.get("konto_id"), notiz=w.get("notiz"),
+                 **{k: w.get(k) for k in ("fremd", "fremd_waehrung", "fremd_kurs")})
         t = {k: w.get(k) for k in ("fahrzeug_id", "km", "ml", "preis", "ort", "land", "betreiber")}
         t["voll"] = int(w.get("voll", 1))
         with self.con:

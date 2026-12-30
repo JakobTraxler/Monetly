@@ -450,11 +450,23 @@ class Liste(QTableWidget):
 
 
 # ---------------------------------------------------------------- Eingabefelder
+WAEHRUNGEN = {"EUR": "€", "CZK": "Kč", "CHF": "CHF", "HUF": "Ft", "PLN": "zł", "USD": "$", "GBP": "£", "DKK": "dkr", "NOK": "nkr", "SEK": "skr"}
+
+
+def geld(cent, waehrung="EUR"):
+    return euro(cent).replace("€", WAEHRUNGEN.get(waehrung, waehrung))
+
+
 class GeldFeld(QLineEdit):
-    def __init__(self, cent=None, platz="0,00 €"):
-        super().__init__("" if cent is None else euro(cent))
+    def __init__(self, cent=None, platz="0,00 €", waehrung="EUR"):
+        self.waehrung = waehrung
+        super().__init__("" if cent is None else geld(cent, waehrung))
         self.setPlaceholderText(platz)
-        self.editingFinished.connect(lambda: self.setText(euro(self.cent())) if self.cent() is not None else None)
+        self.editingFinished.connect(lambda: self.setzen(self.cent()) if self.cent() is not None else None)
+
+    def setzen(self, cent, waehrung=None):
+        self.waehrung = waehrung or self.waehrung
+        self.setText("" if cent is None else geld(cent, self.waehrung))
 
     def cent(self):
         return cent_lesen(self.text())
@@ -497,6 +509,63 @@ class DatumFeld(QWidget):
 
     def iso(self):
         return None if self.ohne.isChecked() else self.d.date().toString("yyyy-MM-dd")
+
+
+class KursFeld(QWidget):
+    """„1 € = [24,35] CZK“ mit Knopf für den Tageskurs. tag() liefert das Datum, für das der Kurs gelten soll."""
+    geaendert = Signal()
+
+    def __init__(self, tag, kurs=None, waehrung="CZK"):
+        super().__init__()
+        self.tag, self.waehrung = tag, waehrung
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(4)
+        h = QHBoxLayout()
+        self.k = ZahlFeld(kurs, "Kurs", 4)
+        self.l_w = label(waehrung)
+        self.b = knopf("Tageskurs holen", self.holen, "wiederholen")
+        self.b.setAutoDefault(False)
+        h.addWidget(label("1 € ="))
+        h.addWidget(self.k, 1)
+        h.addWidget(self.l_w)
+        h.addWidget(self.b)
+        v.addLayout(h)
+        self.info = label("", "hint", True)
+        self.info.hide()
+        v.addWidget(self.info)
+        self.k.textChanged.connect(lambda _: self.geaendert.emit())
+
+    def setze_waehrung(self, w):
+        if w != self.waehrung:
+            self.k.clear()
+            self.info.hide()
+        self.waehrung = w
+        self.l_w.setText(w)
+
+    def wert(self):
+        k = self.k.wert()
+        return k if k and k > 0 else None
+
+    def holen(self):
+        from . import kurse
+        w, tag = self.waehrung, self.tag() or date.today().isoformat()
+        self.b.setEnabled(False)
+
+        def da(x):
+            self.b.setEnabled(True)
+            if w == self.waehrung:
+                self.k.setText(f"{x[0]:.4f}".replace(".", ","))
+                self._info(f"Kurs der EZB vom {x[1][8:]}.{x[1][5:7]}. Deine Bank rechnet meist etwas schlechter, der Euro-Betrag lässt sich ändern.")
+
+        def panne(_t):
+            self.b.setEnabled(True)
+            self._info("Der Kurs ist gerade nicht erreichbar. Du kannst ihn von Hand eintragen.")
+        kurse.im_hintergrund(self, lambda: kurse.tageskurs(w, tag), da, panne)
+
+    def _info(self, t):
+        self.info.setText(t)
+        self.info.show()
 
 
 class RhythmusFeld(QWidget):
@@ -687,6 +756,38 @@ class Dlg(QDialog):
         bb.rejected.connect(self.reject)
         self.aussen.addWidget(bb)
 
+    # Passt das Fenster nicht auf den Bildschirm, wird das Formular scrollbar und die Knöpfe bleiben sichtbar
+    rolle = None
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._einpassen()
+
+    def adjustSize(self):
+        super().adjustSize()
+        self._einpassen()
+
+    def _einpassen(self):
+        if not self.isVisible():
+            return
+        platz = self.screen().availableGeometry().height() - 60
+        if self.rolle is None:
+            if self.layout().sizeHint().height() <= platz or not self.form.rowCount():
+                return
+            i = next(i for i in range(self.aussen.count()) if self.aussen.itemAt(i).layout() is self.form)
+            self.aussen.takeAt(i)
+            self.form.setParent(None)
+            w = QWidget()
+            w.setLayout(self.form)
+            self.form.setContentsMargins(0, 0, 12, 0)
+            self.rolle = rollflaeche(w)
+            self.aussen.insertWidget(i, self.rolle, 1)
+        rest = self.layout().sizeHint().height() - self.rolle.sizeHint().height()
+        self.resize(max(self.width(), self.minimumWidth() + 14), min(platz, rest + self.form.sizeHint().height() + 4))
+        g = self.screen().availableGeometry()
+        if self.frameGeometry().bottom() > g.bottom() or self.y() < g.top():
+            self.move(self.x(), g.top() + 30)
+
     def _ok(self):
         f = self.speichern()
         if f:
@@ -855,6 +956,7 @@ DATEIFILTER = "Belege und Fotos (*.pdf *.jpg *.jpeg *.png *.webp *.heic *.heif *
 
 class DateienFeld(QFrame):
     """Dateien anhängen (Knopf oder hineinziehen). Neue Dateien werden erst mit uebernehmen() kopiert."""
+    neue_dateien = Signal(list)
 
     def __init__(self, db, bezug=None, id_=None):
         super().__init__()
@@ -887,6 +989,7 @@ class DateienFeld(QFrame):
         for p in self.neu:
             self._dazu(Path(p).name + "  (neu)", Path(p), ("neu", p, p))
         self.l.setVisible(self.l.count() > 0)
+        self.l.setFixedHeight(min(130, 14 + 46 * max(self.l.count(), 1)))
         self.b_weg.setVisible(self.l.count() > 0)
 
     def _dazu(self, name, pfad, daten):
@@ -898,8 +1001,11 @@ class DateienFeld(QFrame):
         self.dazu(QFileDialog.getOpenFileNames(self, "Fotos und Belege wählen", "", DATEIFILTER)[0])
 
     def dazu(self, dateien):
-        self.neu += [f for f in dateien if f not in self.neu]
+        dazu = [f for f in dateien if f not in self.neu]
+        self.neu += dazu
         self._fuellen()
+        if dazu:
+            self.neue_dateien.emit(dazu)
 
     def _entfernen(self):
         for it in self.l.selectedItems() or ([self.l.item(0)] if self.l.count() == 1 else []):

@@ -126,6 +126,7 @@ class Fahrzeuge(Seite):
             self.chips[k] = b
             h.addWidget(b)
         h.addStretch()
+        h.addWidget(knopf("Service-Mappe …", self._mappe, "export", tip="Alle Arbeiten mit Fotos als PDF, z. B. für den Verkauf"))
         self.b_zus = knopf("Zusammenfassen …", lambda: self._zusammen(self.l_rep.auswahl()), "kopieren", tip="Mehrere markierte Einträge zu einer Reparatur machen")
         h.addWidget(self.b_zus)
         v.addLayout(h)
@@ -145,6 +146,7 @@ class Fahrzeuge(Seite):
         v.setContentsMargins(0, 12, 0, 0)
         h = QHBoxLayout()
         h.addWidget(knopf("Datei hinzufügen …", self._datei_neu, "plus"))
+        h.addWidget(knopf("Service-Mappe als PDF …", self._mappe, "export"))
         h.addWidget(label("Zulassung, Kaufvertrag, Polizze und alle Fotos aus Reparaturen", "hint"))
         h.addStretch()
         v.addLayout(h)
@@ -454,6 +456,10 @@ class Fahrzeuge(Seite):
             if bu:
                 self.db.buchung_loeschen(bu)
             self.main.geaendert()
+
+    def _mappe(self):
+        from .servicemappe import MappenDialog
+        MappenDialog(self, self.db, self.fz).exec()
 
     def _datei_neu(self):
         for f in QFileDialog.getOpenFileNames(self, "Unterlagen hinzufügen", "", DATEIFILTER)[0]:

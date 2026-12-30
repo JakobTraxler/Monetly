@@ -63,6 +63,12 @@ def in_euro(w):
     return _raten[k]
 
 
+def tageskurs(waehrung, tag):
+    """Wie viel Fremdwährung ein Euro am Tag wert war (Referenzkurs der EZB, am Wochenende der vom Freitag). → (kurs, datum)"""
+    d = _json(f"https://api.frankfurter.dev/v1/{tag}?base=EUR&symbols={urllib.parse.quote(waehrung)}")
+    return float(d["rates"][waehrung]), d["date"]
+
+
 def historie(kuerzel, von):
     """Tageskurse in Euro ab einem Datum: [(datum, kurs_eur)]. Fremdwährungen mit dem Umrechnungskurs des jeweiligen Tages."""
     a = int(datetime.combine(date.fromisoformat(von), datetime.min.time()).timestamp())
@@ -124,9 +130,9 @@ class _Bote(QObject):
 
 
 class _Lauf(QRunnable):
-    def __init__(self, fn, bote):
+    def __init__(self, fn, bote, eigener_text=False):
         super().__init__()
-        self.fn, self.bote = fn, bote
+        self.fn, self.bote, self.eigener_text = fn, bote, eigener_text
 
     def run(self):
         try:
@@ -136,14 +142,15 @@ class _Lauf(QRunnable):
                 raise
             except Exception as e:  # noqa: BLE001
                 t = str(e).lower()
-                self.bote.schlecht.emit("Zu viele Abfragen, bitte später nochmal." if "429" in t else
+                self.bote.schlecht.emit(str(e) if self.eigener_text else "Zu viele Abfragen, bitte später nochmal." if "429" in t else
                                         "Kein Kurs gefunden." if "kein kurs" in t or "404" in t else "Die Kursquelle ist gerade nicht erreichbar.")
         except RuntimeError:                    # Fenster inzwischen geschlossen
             pass
 
 
-def im_hintergrund(besitzer, fn, gut, schlecht):
+def im_hintergrund(besitzer, fn, gut, schlecht, eigener_text=False):
+    """fn läuft nebenher; gut(ergebnis) oder schlecht(text) danach im Hauptprogramm. eigener_text: Fehlertext von fn selbst zeigen."""
     b = _Bote(besitzer)                         # verschwindet mit dem Fenster, dann kommt auch keine Antwort mehr an
     b.gut.connect(gut)
     b.schlecht.connect(schlecht)
-    QThreadPool.globalInstance().start(_Lauf(fn, b))
+    QThreadPool.globalInstance().start(_Lauf(fn, b, eigener_text))

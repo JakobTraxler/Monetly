@@ -4,7 +4,7 @@ Grundregeln:
 * Jeder Euro ist genau einmal eine Buchung. Tanken, Fixkosten und Sparen zeigen Buchungen nur aus ihrem Blickwinkel.
 * In Auswertungen zählt der eigene Anteil (anteil), am Konto der volle Betrag (betrag).
 * Sparen und Umbuchungen sind keine Ausgaben.
-* Stückzahl und Einstand eines Wertpapiers = Anfangsbestand (werte) + alle Käufe (buchungen.wert_id/stueck).
+* Stückzahl und Einstand eines Wertpapiers = Anfangsbestand (werte) + alle Käufe (buchungen.wert_id/stueck, Art „sparen“). Einnahmen mit wert_id sind Dividenden.
 * Gemeinsame Kosten (gruppe_id) stehen einmal in den Buchungen; auf die Fahrzeuge werden sie nur in der Auswertung verteilt.
 """
 import calendar
@@ -75,7 +75,7 @@ def sparstand(db, ziel_id):
 # ---------------------------------------------------------------- Vermögen
 def bestand(db, z, bis=None):
     """(Stückzahl, Einstand) eines Wertpapiers, auf Wunsch an einem bestimmten Tag."""
-    r = db.one("SELECT COALESCE(SUM(stueck),0) s, COALESCE(SUM(betrag),0) b FROM buchungen WHERE wert_id=? AND (datum IS NULL OR datum<=?)",
+    r = db.one("SELECT COALESCE(SUM(stueck),0) s, COALESCE(SUM(betrag),0) b FROM buchungen WHERE art='sparen' AND wert_id=? AND (datum IS NULL OR datum<=?)",
                (z["id"], bis or "9999-12-31"))
     ein = z["einstand"]
     return (z["menge"] or 0) + r["s"], (None if ein is None and not r["b"] else (ein or 0) + r["b"])
@@ -154,10 +154,15 @@ def _zuletzt(rows):
     return lambda tag: w[max(bisect_right(d, tag) - 1, 0)] if d else None
 
 
+def dividenden(db, wid, seit=None):
+    """Summe der Dividenden (netto) eines Wertpapiers, auf Wunsch ab einem Tag."""
+    return db.wert("SELECT COALESCE(SUM(betrag),0) FROM buchungen WHERE art='einnahme' AND wert_id=? AND (? IS NULL OR datum>=?)", (wid, seit, seit))
+
+
 def eingezahlt(db, z, tg):
     """Einstand eines Wertpapiers an jedem der Tage (Anfangsbestand plus Käufe)."""
     seit = z["seit"] or tg[0]
-    k = [(r["datum"] or seit, r["betrag"]) for r in db.all("SELECT datum, betrag FROM buchungen WHERE wert_id=?", (z["id"],))]
+    k = [(r["datum"] or seit, r["betrag"]) for r in db.all("SELECT datum, betrag FROM buchungen WHERE art='sparen' AND wert_id=?", (z["id"],))]
     f = _stufen(k + [(seit, z["einstand"] or 0)])
     return [f(t) for t in tg]
 
@@ -165,7 +170,7 @@ def eingezahlt(db, z, tg):
 def beginn(db):
     """Ab wann es überhaupt Vermögen gibt."""
     return db.wert("SELECT MIN(d) FROM (SELECT MIN(seit) d FROM konten WHERE archiv=0 UNION ALL SELECT MIN(seit) FROM werte WHERE archiv=0 "
-                   "UNION ALL SELECT MIN(datum) FROM buchungen WHERE wert_id IS NOT NULL)")
+                   "UNION ALL SELECT MIN(datum) FROM buchungen WHERE art='sparen' AND wert_id IS NOT NULL)")
 
 
 def verlauf(db, von, bis=None):
@@ -189,7 +194,7 @@ def verlauf(db, von, bis=None):
             w = [round((kf(t) if kf(t) is not None else (z["wert"] or 0) / 100) * 100) if t >= seit else 0 for t in tg]
             linien[f"w{z['id']}"] = dict(name=z["name"], farbe=z["farbe"], art=z["art"], werte=[-x if z["art"] == "schuld" else x for x in w], kurs=None)
             continue
-        kaeufe = [(r["datum"] or seit, r["stueck"] or 0) for r in db.all("SELECT datum, stueck FROM buchungen WHERE wert_id=?", (z["id"],))]
+        kaeufe = [(r["datum"] or seit, r["stueck"] or 0) for r in db.all("SELECT datum, stueck FROM buchungen WHERE art='sparen' AND wert_id=?", (z["id"],))]
         mf = _stufen(kaeufe + [(seit, z["menge"])])
         k = [kf(t) if kf(t) is not None else z["kurs_eur"] for t in tg]
         if k[0] is None:
@@ -246,27 +251,32 @@ def faellige(db, bis=None, art=None):
 def fix_buchen(db, f, d, betrag=None, stueck=None, kurs=None):
     """Eine Fälligkeit als Buchung übernehmen und den nächsten Termin setzen. Bei Wertpapieren: stueck oder kurs angeben,
     sonst zählt der Kurs von diesem Tag. Weicht der Betrag ab, ändern sich die Anteile der Mitzahler nicht (sie zahlen fix)."""
-    b = f["betrag"] if betrag is None else betrag
     with db.con:
-        mit = db.all("SELECT * FROM fix_mitzahler WHERE fixkosten_id=?", (f["id"],))
-        anteil = f["anteil"]
-        if mit:
-            anteil = max(0, b - sum(m["betrag"] for m in mit))
-        elif anteil is not None and b != f["betrag"]:
-            anteil = round(b * anteil / f["betrag"]) if f["betrag"] else b
-        w = dict(art=f["art"], datum=d, betrag=b, anteil=anteil, text=f["name"], fixkosten_id=f["id"], erspart=0,
-                 **{k: f[k] for k in ("kategorie_id", "konto_id", "ziel_konto_id", "fahrzeug_id", "gruppe_id", "sparziel_id", "wert_id")})
-        if f["wert_id"]:
-            if stueck is None:
-                kurs = kurs or kurs_am(db, f["wert_id"], d)
-                stueck = b / 100 / kurs if kurs else None
-            if not stueck:
-                raise ValueError(f"„{f['name']}“: Es gibt noch keinen Kurs. Bitte Stückzahl eintragen.")
-            w["stueck"] = round(stueck, 8)
-        i = db._save("buchungen", w)
-        for m in mit:
-            db.con.execute("INSERT INTO mitzahler VALUES(?,?,?)", (i, m["person_id"], m["betrag"]))
-        _weiter(db, f["id"], d)
+        return _fix_buchen(db, f, d, betrag, stueck, kurs)
+
+
+def _fix_buchen(db, f, d, betrag, stueck, kurs):
+    """Wie fix_buchen, innerhalb von „with db.con:“."""
+    b = f["betrag"] if betrag is None else betrag
+    mit = db.all("SELECT * FROM fix_mitzahler WHERE fixkosten_id=?", (f["id"],))
+    anteil = f["anteil"]
+    if mit:
+        anteil = max(0, b - sum(m["betrag"] for m in mit))
+    elif anteil is not None and b != f["betrag"]:
+        anteil = round(b * anteil / f["betrag"]) if f["betrag"] else b
+    w = dict(art=f["art"], datum=d, betrag=b, anteil=anteil, text=f["name"], fixkosten_id=f["id"], erspart=0,
+             **{k: f[k] for k in ("kategorie_id", "konto_id", "ziel_konto_id", "fahrzeug_id", "gruppe_id", "sparziel_id", "wert_id")})
+    if f["wert_id"]:
+        if stueck is None:
+            kurs = kurs or kurs_am(db, f["wert_id"], d)
+            stueck = b / 100 / kurs if kurs else None
+        if not stueck:
+            raise ValueError(f"„{f['name']}“: Es gibt noch keinen Kurs. Bitte Stückzahl eintragen.")
+        w["stueck"] = round(stueck, 8)
+    i = db._save("buchungen", w)
+    for m in mit:
+        db.con.execute("INSERT INTO mitzahler VALUES(?,?,?)", (i, m["person_id"], m["betrag"]))
+    _weiter(db, f["id"], d)
     return i
 
 

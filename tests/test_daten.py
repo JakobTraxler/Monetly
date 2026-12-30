@@ -219,3 +219,104 @@ def test_uebernahme_aus_0_1(tmp_path):
     d.reparatur_loeschen([r["Bremsen"]["id"]])
     assert d.wert("SELECT COUNT(*) FROM buchungen") == 3 and d.wert("SELECT COUNT(*) FROM dateien") == 1
     d.close()
+
+
+# ---------------------------------------------------------------- Kontoauszug (alle Daten erfunden)
+def bank(tmp_path, text, name="k.csv", enc="utf-8"):
+    from app import bankimport as B
+    (tmp_path / name).write_bytes(text.encode(enc))
+    return B.lesen(tmp_path / name)
+
+
+def test_kontoauszug_formate(tmp_path):
+    from app import bankimport as B
+    d = bank(tmp_path, "Buchungsdatum;Partnername;Buchungs-Details;Betrag;Währung;Saldo\n12.05.2026;Beispielmarkt;Einkauf;-1.012,50;EUR;500,00\n13.05.2026;;POS 12,00 AT K1 12.05. 10:11 MUSTERLADEN;-12,00;EUR;488,00\n",
+             enc="cp1252")
+    u = d["umsaetze"]
+    assert [x["betrag"] for x in u] == [-101250, -1200] and d["saldo"] == ("2026-05-13", 48800) and "MUSTERLADEN" in u[1]["text"]
+    assert [x["betrag"] for x in bank(tmp_path, '12.05.2026;"Einkauf Laden";12.05.2026;-3,20;EUR;x\n13.05.2026;"Lohn Firma";13.05.2026;1.000,00;EUR;x\n')["umsaetze"]] == [-320, 100000]
+    camt = ('<?xml version="1.0"?><Document xmlns="x"><Stmt><Ntry><Amt Ccy="EUR">5.50</Amt><CdtDbtInd>DBIT</CdtDbtInd><BookgDt><Dt>2026-05-02</Dt></BookgDt><NtryDtls><TxDtls><RltdPties><Cdtr>'
+            '<Nm>Laden</Nm></Cdtr></RltdPties></TxDtls></NtryDtls></Ntry></Stmt></Document>')
+    assert bank(tmp_path, camt, "k.xml")["umsaetze"][0]["text"] == "Laden"
+    assert bank(tmp_path, "<OFX><BANKTRANLIST><STMTTRN><DTPOSTED>20260502<TRNAMT>-7.25<FITID>9<NAME>Laden</STMTTRN></BANKTRANLIST></OFX>", "k.ofx")["umsaetze"][0]["betrag"] == -725
+    (tmp_path / "a.pdf").write_bytes(b"%PDF")
+    for f in ("a.pdf",):
+        with pytest.raises(B.BankFehler):
+            B.lesen(tmp_path / f)
+    with pytest.raises(B.BankFehler):
+        bank(tmp_path, "hallo\nwelt\n")
+
+
+def test_kontoauszug_abgleich(db, tmp_path):
+    from app import bankimport as B
+    from app import rechnen as R
+    g, s = db.save("konten", dict(name="Giro", start=10000, seit="2026-05-01")), db.save("konten", dict(name="Spar"))
+    f = db.save("fahrzeuge", dict(name="A"))
+    db.save("buchungen", dict(art="ausgabe", datum="2026-05-10", betrag=2000, text="Einkauf"))
+    db.tankung_speichern(dict(fahrzeug_id=f, datum="2026-05-10", km=1000, ml=40000, preis=1500, betrag=6000, fremd=150000, fremd_waehrung="CZK", fremd_kurs=25.0))
+    db.save("buchungen", dict(art="umbuchung", datum="2026-05-11", betrag=5000, text="Auf Spar", konto_id=g, ziel_konto_id=s))
+    db.save("fixkosten", dict(name="Miete", betrag=50000, naechste="2026-05-12", tag=12, konto_id=g))
+    db.save("personen", dict(name="Anna"))
+    db.save("buchungen", dict(art="ausgabe", datum="2026-01-01", betrag=100, text="Bäckerei Muster", kategorie_id=db.kategorie("Lebensmittel")))
+    text = ("Datum;Partnername;Verwendungszweck;Betrag\n12.05.2026;Beispielmarkt;;-20,00\n12.05.2026;Benzina;;-61,00\n11.05.2026;Spar;;-50,00\n13.05.2026;Vermieter;;-500,00\n"
+            "14.05.2026;Anna Test;Abo;3,00\n14.05.2026;Bäckerei Muster Filiale 3;;-4,00\n14.05.2026;Bäckerei Muster Filiale 3;;-4,00\n")
+    u = B.vorschlagen(db, g, bank(tmp_path, text)["umsaetze"])
+    assert [x["was"] for x in u] == ["verbinden", "verbinden", "verbinden", "fix", "zahlung", "ausgabe", "ausgabe"] and u[5]["kategorie"] == ("Lebensmittel", "ausgabe")
+    assert B.uebernehmen(db, g, u, ("2026-05-14", 12345)) == dict(neu=3, verbunden=3, bestaetigt=1)
+    assert R.kontostand(db, g) == 12345
+    t = db.one("SELECT b.betrag, t.preis FROM tankungen t JOIN buchungen b ON b.id=t.buchung_id")
+    assert tuple(t) == (6100, 1525) and db.wert("SELECT naechste FROM fixkosten") == "2026-06-12"
+    assert {x["was"] for x in B.vorschlagen(db, g, bank(tmp_path, text)["umsaetze"])} == {"da"}               # zweiter Import: nichts doppelt
+    v = B.vorschlagen(db, s, bank(tmp_path, "Datum;Text;Betrag\n12.05.2026;Von Giro;50,00\n")["umsaetze"])     # dieselbe Umbuchung vom anderen Konto aus
+    assert v[0]["was"] == "verbinden"
+    B.uebernehmen(db, s, v)
+    assert R.kontostand(db, s) == 5000
+
+
+def test_trade_republic(db, tmp_path):
+    from app import bankimport as B
+    from app import rechnen as R
+    k = db.save("konten", dict(name="TR"))
+    kopf = '"datetime","date","account_type","category","type","asset_class","name","symbol","shares","price","amount","fee","tax","currency","description","transaction_id","mcc_code"\n'
+    z = ['2026-05-02T10:00:00Z,2026-05-02,DEFAULT,TRADING,BUY,FUND,Beispiel ETF,IE00B4L5Y983,1.500000,100.0,-150.000000,-1.000000,,EUR,Buy trade,a1,',
+         '2026-06-02T10:00:00Z,2026-06-02,DEFAULT,CASH,DIVIDEND,FUND,Beispiel ETF,IE00B4L5Y983,1.5,,10.000000,,-2.750000,EUR,Dividend,a2,',
+         '2026-06-03T10:00:00Z,2026-06-03,DEFAULT,CASH,CARD_TRANSACTION,,Laden,,,,-3.200000,,,EUR,x,a3,5411',
+         '2026-06-04T10:00:00Z,2026-06-04,DEFAULT,CORPORATE_ACTION,SPLIT,FUND,Beispiel ETF,IE00B4L5Y983,1,,,,,EUR,x,a4,',
+         '2026-06-05T10:00:00Z,2026-06-05,DEFAULT,TRADING,SELL,FUND,Beispiel ETF,IE00B4L5Y983,-0.5,120,60.0,-1.0,,EUR,x,a5,']
+    d = bank(tmp_path, kopf + "\n".join(z))
+    assert d["bank"] == "Trade Republic" and d["ausgelassen"] == ["1 × split"]
+    u = B.vorschlagen(db, k, d["umsaetze"])
+    assert [x["was"] for x in u] == ["kauf", "dividende", "ausgabe", "verkauf"]
+    for x in u:
+        x["an"] = True
+    B.uebernehmen(db, k, u)
+    w = db.one("SELECT * FROM werte")
+    assert R.bestand(db, w) == (1.0, 15100 - 5900) and w["art"] == "etf" and R.dividenden(db, w["id"]) == 725
+    assert R.kontostand(db, k) == -15100 + 725 - 320 + 5900 and db.wert("SELECT brutto FROM buchungen WHERE art='einnahme'") == 1000
+    assert {x["was"] for x in B.vorschlagen(db, k, bank(tmp_path, kopf + "\n".join(z))["umsaetze"])} == {"da"}
+
+
+# ---------------------------------------------------------------- Belege (erfunden)
+def test_tankbeleg_deuten():
+    from datetime import date
+    from app import belege as G
+    h = date(2026, 12, 30)
+    b = G.tankbeleg(["TURMÖL Tankstelle", "Musterweg 1", "4040 Linz", "ATU12345678", "12.12.2026  14:03", "Säule 3  Diesel", "45,20 l  x  1,639 EUR/l", "Summe EUR  74,08", "MWSt 20,00%  12,35"], heute=h)
+    assert (b["liter"], b["preis"], b["betrag"], b["datum"], b["sicher"]) == (45.2, 1.639, 74.08, "2026-12-12", True)
+    assert (b["betreiber"], b["ort"], b["land"], b["waehrung"]) == ("Turmöl", "Linz", "AT", "EUR")
+    assert G.tankbeleg(["Diesel", "45,201 x 1,639 EUR/l", "Summe EUR 74,08"], heute=h)["liter"] == 45.2      # kleines l als 1 gelesen
+    c = G.tankbeleg(["BENZINA", "382 73 Vyšší Brod", "DIČ CZ12345678", "Datum: 03.11.2026", "NATURAL 95  38,50 l", "Cena 36,90 Kč/l", "CELKEM  1420,65 Kč"], heute=h)
+    assert (c["liter"], c["preis"], c["betrag"], c["waehrung"], c["land"]) == (38.5, 36.9, 1420.65, "CZK", "CZ")
+    t = G.tankbeleg(["Diesel", "Menge 30,00 l", "Total EUR 48,00"], heute=h)
+    assert t["preis"] == 1.6 and not t["sicher"]                  # nur zwei Werte gelesen: ausgerechnet, bitte prüfen
+    assert G.tankbeleg(["Supermarkt", "Milch 1,59", "Brot 3,20", "Summe 4,79"], heute=h) is None
+
+
+def test_tacho_und_ki_nachrechnen():
+    from app import belege as G
+    fz = [(1, 96500), (2, 250000)]
+    assert G.tacho(["12:45  21,5 °C", "trip 432.1", "96 812 km"], fz) == dict(km=96812, fahrzeug_id=1, sicher=True)
+    assert G.tacho(["250.420"], fz)["fahrzeug_id"] == 2 and G.tacho(["90", "120"], fz) is None
+    gut = dict(art="tankbeleg", liter=40.0, preis_pro_liter=1.5, betrag=60.0, waehrung="EUR", datum="", tankstelle="OMV", ort="Wels", km_stand=None)
+    assert G.ki_pruefen(gut, [], [], fz)["sicher"] and not G.ki_pruefen(dict(gut, betrag=66.0), [], [], fz)["sicher"]
+    assert G.ki_pruefen(dict(gut, art="anderes"), [], [], fz) is None and G.ki_pruefen(dict(art="tacho", km_stand=96900), [], [], fz)["fahrzeug_id"] == 1

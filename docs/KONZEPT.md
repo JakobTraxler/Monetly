@@ -24,6 +24,10 @@ Bereich darin, weil Sprit, Versicherung und Reparaturen ohnehin zu den Ausgaben 
 - **Mitzahler:** Anteile stehen je Buchung in `mitzahler`, Eingänge in `zahlungen`. Offen = Anteile − Zahlungen, die ältesten zuerst gedeckt.
 - **Gemeinsame Fahrzeugkosten:** eine Buchung mit `gruppe_id`. Die Aufteilung entsteht erst in der Auswertung, nach km im Kalenderjahr der Zahlung und nur
   für den Zeitraum, in dem alle Fahrzeuge erfasst sind. Ohne km bleibt der Betrag bei der Gruppe.
+- **Dividenden:** Einnahmen mit `wert_id`. Zum Bestand zählen nur Buchungen der Art `sparen`.
+- **Fremdwährung:** `betrag` ist immer Euro. `fremd` (in Hundertsteln), `fremd_waehrung` und `fremd_kurs` (Fremdwährung je Euro) merken das Original.
+- **Kontoauszug:** `bank_id` hält je Konto die Kennung des Umsatzes („k3:…“, bei Umbuchungen zwei). Was eine Kennung hat, wird nie nochmal gebucht.
+- **Belege:** Regeln auf dem erkannten Text zuerst; sicher ist nur, was Liter × Preis = Betrag erfüllt. Die KI wird erst danach gefragt und genauso nachgerechnet.
 - **Reparaturen:** `reparaturen` mit `teile`; Geld steht nur in Buchungen mit `reparatur_id` (eine oder mehrere Zahlungen).
 
 ## Entscheidungen
@@ -45,3 +49,5 @@ Bereich darin, weil Sprit, Versicherung und Reparaturen ohnehin zu den Ausgaben 
 | 30.12.2026 | Spritpreise von spritpreisverlauf.at (Tagesmedian je Bundesland, CC BY 4.0, Quellenangabe bleibt sichtbar) statt direkt von der E-Control | Die E-Control hat keine freigegebene Schnittstelle für andere Programme. So gibt es auch die Tage, an denen der Computer aus war |
 | 30.12.2026 | Bei Reparaturen zählt der eingegebene Gesamtpreis | Teile und Rechnung sind nur Information |
 | 30.12.2026 | Mac-Version ohne Registrierung bei Apple | kostet jährlich; dafür braucht der erste Start eine Freigabe (docs/MAC.txt) |
+| 30.12.2026 | Texterkennung von Windows und macOS, KI freiwillig und nur lokal (Ollama in eigenem Ordner) | Belege sind privat; ohne Download geht es für normale Belege auch |
+| 30.12.2026 | Kontoauszug nur als CSV, Excel, CAMT oder OFX, nicht als PDF | aus PDFs lassen sich Beträge nicht zuverlässig zuordnen |
