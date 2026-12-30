@@ -5,17 +5,30 @@ Bereich darin, weil Sprit, Versicherung und Reparaturen ohnehin zu den Ausgaben 
 
 ## Bereiche
 - **Übersicht:** Monat oder Jahr auf einen Blick, „Was ist noch zu tun?“, Kacheln zum Anpassen
-- **Geld:** Buchungen, Einkommen (Entwicklung des Gehalts), Fixkosten (gesammelt bestätigen, auf den Monat umgerechnet)
-- **Vermögen:** Konten, Aktien und ETFs (Stückzahl × Kurs), andere Werte, Schulden; Sparziele und Budgets
-- **Fahrzeuge:** beliebige Arten, je Fahrzeug Übersicht, Tanken, Kosten & Reparaturen, Service, Unterlagen
-- **Ablage:** alle Belege und Fotos
+- **Geld:** Buchungen, Einkommen (Entwicklung, Regelmäßiges, Grundgehalt), Fixkosten (Fixkosten, Mitzahler, Kontenplan)
+- **Vermögen:** Konten, Wertpapiere (Stückzahl × Kurs), andere Werte, Schulden, Verlauf und Vergleich; Sparraten, Sparziele, Budgets
+- **Fahrzeuge:** je Fahrzeug Übersicht, Tanken, Reparaturen/Service/Sonstiges, Unterlagen; gemeinsame Kosten und Wechselkennzeichen; Spritpreise
+- **Ablage:** alle Belege und Fotos, Fotos vom Handy über einen Cloud-Ordner
 
 ## Ein Monat mit Monetly
-1. Gehalt eintragen oder als Fixposten bestätigen
-2. Fällige Fixkosten gesammelt bestätigen
-3. Tanken: km, Liter, Preis; der Rest wird gerechnet
-4. Reparatur mit Fotos: Kosten und Service-Eintrag in einem
-5. Am Monatsende zeigt die Übersicht, was übrig geblieben ist
+1. Alles Fällige gesammelt bestätigen: Gehalt, Fixkosten, Sparraten
+2. Tanken: km, Liter, Preis; der Rest wird gerechnet
+3. Reparatur mit Teilen, Fotos und Gesamtpreis in einer Mappe
+4. Fotos vom Handy zuordnen
+5. Am Monatsende zeigt die Übersicht, was übrig geblieben ist und wie sich das Vermögen entwickelt
+
+## Wie gerechnet wird
+- **Wertpapiere:** `werte.menge/einstand` ist nur der Anfangsbestand. Käufe sind Buchungen mit `wert_id` und `stueck`; der Bestand ist immer die Summe
+  aus beidem. Löscht man eine Buchung, stimmt der Bestand wieder.
+- **Vermögensverlauf:** aus Buchungen und `kurse` nachgerechnet, nichts wird extra gespeichert. Kursgewinn = Bestand × Kursänderung, alles andere ist Geld.
+- **Mitzahler:** Anteile stehen je Buchung in `mitzahler`, Eingänge in `zahlungen`. Offen = Anteile − Zahlungen, die ältesten zuerst gedeckt.
+- **Gemeinsame Fahrzeugkosten:** eine Buchung mit `gruppe_id`. Die Aufteilung entsteht erst in der Auswertung, nach km im Kalenderjahr der Zahlung und nur
+  für den Zeitraum, in dem alle Fahrzeuge erfasst sind. Ohne km bleibt der Betrag bei der Gruppe.
+- **Dividenden:** Einnahmen mit `wert_id`. Zum Bestand zählen nur Buchungen der Art `sparen`.
+- **Fremdwährung:** `betrag` ist immer Euro. `fremd` (in Hundertsteln), `fremd_waehrung` und `fremd_kurs` (Fremdwährung je Euro) merken das Original.
+- **Kontoauszug:** `bank_id` hält je Konto die Kennung des Umsatzes („k3:…“, bei Umbuchungen zwei). Was eine Kennung hat, wird nie nochmal gebucht.
+- **Belege:** Regeln auf dem erkannten Text zuerst; sicher ist nur, was Liter × Preis = Betrag erfüllt. Die KI wird erst danach gefragt und genauso nachgerechnet.
+- **Reparaturen:** `reparaturen` mit `teile`; Geld steht nur in Buchungen mit `reparatur_id` (eine oder mehrere Zahlungen).
 
 ## Entscheidungen
 | Datum | Entscheidung | Warum |
@@ -28,3 +41,13 @@ Bereich darin, weil Sprit, Versicherung und Reparaturen ohnehin zu den Ausgaben 
 | 30.12.2026 | Kosten pro km ohne Kauf und ohne Ausgaben vor der ersten Tankung | sonst ist der Wert am Anfang viel zu hoch |
 | 30.12.2026 | Kurse von Yahoo Finance (inoffiziell), austauschbar in `kurse.py` | kein Konto und kein Schlüssel nötig; fällt es aus, geht es von Hand |
 | 30.12.2026 | Repository öffentlich | sonst könnten installierte Programme keine Updates laden |
+| 30.12.2026 | Eine Hauptkategorie pro Buchung, dazu freie Stichwörter | zwei Kategorien würden in den Summen doppelt zählen |
+| 30.12.2026 | Fixkosten sind nur Ausgaben; Sparraten zu „Sparen & Budgets“, Gehalt zu „Einkommen“ | jeder Bereich zeigt nur, was dort hingehört |
+| 30.12.2026 | Automatisch gebucht wird nur, was der Benutzer selbst dafür angehakt hat | fixe Daueraufträge ohne Nachfrage, sonst bleibt es beim Bestätigen |
+| 30.12.2026 | Gemeinsame Fahrzeugkosten werden nach gefahrenen km aufgeteilt | die km sind durch die Tankungen schon bekannt |
+| 30.12.2026 | Geld von Mitzahlern senkt die Kosten und ist kein Einkommen | sonst stimmen Einkommen und Sparquote nicht |
+| 30.12.2026 | Spritpreise von spritpreisverlauf.at (Tagesmedian je Bundesland, CC BY 4.0, Quellenangabe bleibt sichtbar) statt direkt von der E-Control | Die E-Control hat keine freigegebene Schnittstelle für andere Programme. So gibt es auch die Tage, an denen der Computer aus war |
+| 30.12.2026 | Bei Reparaturen zählt der eingegebene Gesamtpreis | Teile und Rechnung sind nur Information |
+| 30.12.2026 | Mac-Version ohne Registrierung bei Apple | kostet jährlich; dafür braucht der erste Start eine Freigabe (docs/MAC.txt) |
+| 30.12.2026 | Texterkennung von Windows und macOS, KI freiwillig und nur lokal (Ollama in eigenem Ordner) | Belege sind privat; ohne Download geht es für normale Belege auch |
+| 30.12.2026 | Kontoauszug nur als CSV, Excel, CAMT oder OFX, nicht als PDF | aus PDFs lassen sich Beträge nicht zuverlässig zuordnen |

@@ -6,10 +6,10 @@ wird aus EINER Akzentfarbe abgeleitet. Gespeichert in der config.json (Schlüsse
 from PySide6.QtGui import QColor
 
 BASE = "#E74011"            # Platzhalter im Code/Stylesheet – wird überall durch die Akzentfarbe ersetzt
-STANDARD = "#0F766E"        # Akzentfarbe, solange nichts anderes gewählt ist
+STANDARD = "#157D83"        # Akzentfarbe, solange nichts anderes gewählt ist
 
 SCHEMES = [
-    ("Petrol", "#0F766E"),
+    ("Petrol", "#157D83"),
     ("Orange", "#E74011"),
     ("Blau", "#2563EB"),
     ("Grün", "#16A34A"),
@@ -147,23 +147,25 @@ def c(color):
     return d(color)
 
 
-def app_pixmap(size=256):
-    """Programm-Icon: Kursverlauf in Form eines M auf der Akzentfarbe, dazu eine Münze."""
-    from PySide6.QtCore import QPointF, QRectF, Qt
-    from PySide6.QtGui import QPainter, QPen, QPixmap, QPolygonF
+# Programm-Icon (Entwurf von Jakob): Geldbörse mit steigendem Pfeil, als Vektor in einem Feld von 1000 × 1000
+LOGO = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000"><rect width="1000" height="1000" rx="200" fill="{farbe}"/>
+<g fill="#ffffff"><path d="M350 348H275Q213 348 213 410V760Q213 810 263 810H712Q762 810 762 760V700H655A79 79 0 0 1 655 542H762V482Q762 432 712 432H272A26 26 0 0 1 272 380H318Z"/>
+<path d="M637 348H652Q712 348 712 408H681Q681 380 652 380H604Z"/>
+<path fill-rule="evenodd" d="M655 563H770Q787 563 787 580V660Q787 677 770 677H655A57 57 0 0 1 655 563ZM660 596A25 25 0 1 0 660 646A25 25 0 1 0 660 596Z"/>
+<path d="M332 408L455 280Q467 268 479 280L545 346L637 250L609 221L723 192L697 309L666 279L556 385Q545 394 534 385L467 321L382 408Z"/></g></svg>"""
+
+
+def app_pixmap(size=256, rand=0.0):
+    """Programm-Icon in der Akzentfarbe. rand: freier Rand (Anteil), am Mac fürs Dock."""
+    from PySide6.QtCore import QByteArray, QRectF, Qt
+    from PySide6.QtGui import QPainter, QPixmap
+    from PySide6.QtSvg import QSvgRenderer
     pm = QPixmap(size, size)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing)
-    p.setPen(Qt.NoPen)
-    p.setBrush(QColor(accent()))
-    p.drawRoundedRect(QRectF(0, 0, size, size), size * 0.232, size * 0.232)
-    s = size / 100
-    p.setBrush(QColor(mix(accent(), 0.45)))
-    p.drawEllipse(QPointF(78 * s, 25 * s), 8.5 * s, 8.5 * s)
-    p.setPen(QPen(QColor("#ffffff"), 10 * s, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-    p.setBrush(Qt.NoBrush)
-    p.drawPolyline(QPolygonF([QPointF(x * s, y * s) for x, y in ((22, 76), (30, 38), (50, 62), (70, 44), (78, 76))]))
+    r = size * rand
+    QSvgRenderer(QByteArray(LOGO.replace("{farbe}", accent()).encode())).render(p, QRectF(r, r, size - 2 * r, size - 2 * r))
     p.end()
     return pm
 

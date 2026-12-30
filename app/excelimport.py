@@ -10,9 +10,18 @@ from datetime import date, datetime
 from .core import zahl_lesen
 
 KATEGORIEN = {"kauf": "Fahrzeug: Kauf", "anmeldung & gebühren": "Fahrzeug: Gebühren", "wartung": "Fahrzeug: Wartung",
-              "reparatur": "Fahrzeug: Reparatur", "ausstattung & zubehör": "Fahrzeug: Zubehör",
-              "vignette & fixkosten": "Fahrzeug: Fixkosten"}
+              "reparatur": "Fahrzeug: Reparatur", "ausstattung & zubehör": "Fahrzeug: Zubehör"}
 OHNE_FAHRZEUG = {"", "allgemein", "beide", "alle"}
+
+
+def fixkosten_kategorie(text):
+    """Vorschlag für laufende Fahrzeugkosten: Versicherung, Mitgliedschaft oder Vignette & Maut."""
+    n = _norm(text)
+    if any(w in n for w in ("versicher", "kasko", "haftpflicht")):
+        return "Versicherung"
+    if any(w in n for w in ("öamtc", "oeamtc", "arbö", "adac", "mitglied", "schutzbrief")):
+        return "Abos & Mitgliedschaften"
+    return "Vignette & Maut"
 
 
 def _norm(v):
@@ -145,16 +154,23 @@ def uebernehmen(db, daten):
                 n["vorhanden"] += 1
                 continue
             ein = k["betrag"] < 0
-            kat = db.kategorie("Verkauf", "einnahme") if ein else db.kategorie(KATEGORIEN.get(_norm(k["kategorie"]), k["kategorie"] or "Sonstiges"))
+            n_kat = _norm(k["kategorie"])
+            kat = db.kategorie("Verkauf", "einnahme") if ein else db.kategorie(
+                fixkosten_kategorie(k["text"]) if n_kat == "vignette & fixkosten" else KATEGORIEN.get(n_kat, k["kategorie"] or "Sonstiges"))
+            rep = None
+            if f and not ein and n_kat in ("wartung", "reparatur"):
+                rep = db._save("reparaturen", dict(fahrzeug_id=f, name=k["text"], art="service" if n_kat == "wartung" else "reparatur", datum=k["datum"], km=k["km"], notiz=k["notiz"]))
             db._save("buchungen", dict(art="einnahme" if ein else "ausgabe", datum=k["datum"], betrag=abs(k["betrag"]), text=k["text"],
-                                       kategorie_id=kat, fahrzeug_id=f, km=k["km"], notiz=k["notiz"],
+                                       kategorie_id=kat, fahrzeug_id=f, km=k["km"], notiz=k["notiz"], reparatur_id=rep,
                                        einmalig=int(_norm(k["kategorie"]) == "kauf")))
             n["kosten"] += 1
         for s in daten["service"]:
             f = ids[s["fahrzeug"]]
-            if db.one("SELECT 1 FROM service WHERE fahrzeug_id=? AND arbeit=? AND km IS ? AND datum IS ?", (f, s["arbeit"], s["km"], s["datum"])):
+            if db.one("SELECT 1 FROM reparaturen r JOIN teile t ON t.reparatur_id=r.id WHERE r.fahrzeug_id=? AND t.name=? AND r.km IS ? AND r.datum IS ?",
+                      (f, s["arbeit"], s["km"], s["datum"])):
                 n["vorhanden"] += 1
                 continue
-            db._save("service", dict(fahrzeug_id=f, **{k: s[k] for k in ("datum", "km", "arbeit", "intervall_km", "notiz")}))
+            r = db._save("reparaturen", dict(fahrzeug_id=f, name=s["arbeit"], art="service", datum=s["datum"], km=s["km"], notiz=s["notiz"]))
+            db._save("teile", dict(reparatur_id=r, name=s["arbeit"], intervall_km=s["intervall_km"]))
             n["service"] += 1
     return dict(n)

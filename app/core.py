@@ -13,7 +13,7 @@ import uuid
 from datetime import date
 from pathlib import Path
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 APP_TITLE = "Monetly"
 ASSETS = Path(__file__).parent / "assets"
 MONATE = ["Jänner", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November",
@@ -21,8 +21,10 @@ MONATE = ["Jänner", "Februar", "März", "April", "Mai", "Juni", "Juli", "August
 MON_KURZ = ["Jän", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"]
 
 ARTEN = {"ausgabe": "Ausgabe", "einnahme": "Einnahme", "sparen": "Sparen", "umbuchung": "Umbuchung"}
-RHYTHMEN = [(1, "monatlich"), (2, "alle 2 Monate"), (3, "vierteljährlich"), (6, "halbjährlich"), (12, "jährlich"),
-            (24, "alle 2 Jahre")]
+EINHEITEN = {"tag": ("Tag", "Tage"), "woche": ("Woche", "Wochen"), "monat": ("Monat", "Monate"), "jahr": ("Jahr", "Jahre")}
+STRG = "Cmd" if sys.platform == "darwin" else "Strg"
+REPARATURARTEN = {"reparatur": ("Reparatur", "werkzeug", "#dc2626"), "service": ("Service", "tropfen", "#0f766e"),
+                  "sonstiges": ("Sonstiges", "box", "#6b7280")}
 FAHRZEUGARTEN = [("Auto", "auto"), ("Bus / Transporter", "bus"), ("Motorrad", "motorrad"), ("Traktor", "traktor"),
                  ("Anhänger", "anhaenger"), ("Fahrrad", "fahrrad"), ("Boot", "boot")]
 
@@ -97,7 +99,8 @@ class Config:
         if home:
             self.dir, basis = Path(home) / "einstellungen", Path(home)
         else:
-            root = os.environ.get("LOCALAPPDATA") or Path.home() / ".config"
+            root = os.environ.get("LOCALAPPDATA") or (Path.home() / "Library" / "Application Support" if sys.platform == "darwin"
+                                                      else Path.home() / ".config")
             self.dir, basis = Path(root) / "Monetly", _dokumente() / "Monetly"
         self.dir.mkdir(parents=True, exist_ok=True)
         self.path = self.dir / "config.json"
@@ -118,6 +121,98 @@ class Config:
 
 
 # ---------------------------------------------------------------- Datenbank
+SCHRITT_2 = """
+CREATE TABLE gruppen(id INTEGER PRIMARY KEY, name TEXT NOT NULL, wechsel INTEGER NOT NULL DEFAULT 0, modus TEXT NOT NULL DEFAULT 'km',
+  symbol TEXT, farbe TEXT, archiv INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE gruppe_fahrzeuge(gruppe_id INTEGER NOT NULL REFERENCES gruppen(id) ON DELETE CASCADE,
+  fahrzeug_id INTEGER NOT NULL REFERENCES fahrzeuge(id) ON DELETE CASCADE, prozent REAL, ab TEXT, bis TEXT,
+  PRIMARY KEY(gruppe_id, fahrzeug_id));
+CREATE TABLE reparaturen(id INTEGER PRIMARY KEY, fahrzeug_id INTEGER NOT NULL REFERENCES fahrzeuge(id), name TEXT NOT NULL,
+  art TEXT NOT NULL DEFAULT 'reparatur', status TEXT NOT NULL DEFAULT 'fertig', datum TEXT, km INTEGER, notiz TEXT);
+CREATE TABLE teile(id INTEGER PRIMARY KEY, reparatur_id INTEGER NOT NULL REFERENCES reparaturen(id) ON DELETE CASCADE, name TEXT NOT NULL,
+  menge TEXT, preis INTEGER, nummer TEXT, haendler TEXT, intervall_km INTEGER, intervall_monate INTEGER,
+  erledigt INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE personen(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+CREATE TABLE fix_mitzahler(fixkosten_id INTEGER NOT NULL REFERENCES fixkosten(id) ON DELETE CASCADE,
+  person_id INTEGER NOT NULL REFERENCES personen(id), betrag INTEGER NOT NULL, PRIMARY KEY(fixkosten_id, person_id));
+CREATE TABLE mitzahler(buchung_id INTEGER NOT NULL REFERENCES buchungen(id) ON DELETE CASCADE,
+  person_id INTEGER NOT NULL REFERENCES personen(id), betrag INTEGER NOT NULL, PRIMARY KEY(buchung_id, person_id));
+CREATE TABLE zahlungen(id INTEGER PRIMARY KEY, person_id INTEGER NOT NULL REFERENCES personen(id), datum TEXT NOT NULL,
+  betrag INTEGER NOT NULL, konto_id INTEGER REFERENCES konten(id), notiz TEXT);
+CREATE TABLE fix_preise(fixkosten_id INTEGER NOT NULL REFERENCES fixkosten(id) ON DELETE CASCADE, ab TEXT NOT NULL,
+  betrag INTEGER NOT NULL, PRIMARY KEY(fixkosten_id, ab));
+CREATE TABLE grundgehalt(ab TEXT PRIMARY KEY, brutto INTEGER, netto INTEGER, notiz TEXT);
+CREATE TABLE kurse(wert_id INTEGER NOT NULL REFERENCES werte(id) ON DELETE CASCADE, datum TEXT NOT NULL, kurs_eur REAL NOT NULL,
+  PRIMARY KEY(wert_id, datum));
+CREATE TABLE spritpreise(datum TEXT NOT NULL, sorte TEXT NOT NULL, gebiet TEXT NOT NULL, median INTEGER NOT NULL, minimum INTEGER,
+  maximum INTEGER, PRIMARY KEY(sorte, gebiet, datum));
+ALTER TABLE buchungen ADD COLUMN brutto INTEGER;
+ALTER TABLE buchungen ADD COLUMN sonder INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE buchungen ADD COLUMN details TEXT;
+ALTER TABLE buchungen ADD COLUMN stichworte TEXT;
+ALTER TABLE buchungen ADD COLUMN gruppe_id INTEGER REFERENCES gruppen(id);
+ALTER TABLE buchungen ADD COLUMN reparatur_id INTEGER REFERENCES reparaturen(id);
+ALTER TABLE buchungen ADD COLUMN wert_id INTEGER REFERENCES werte(id);
+ALTER TABLE buchungen ADD COLUMN stueck REAL;
+ALTER TABLE buchungen ADD COLUMN erspart INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE fixkosten ADD COLUMN einheit TEXT NOT NULL DEFAULT 'monat';
+ALTER TABLE fixkosten ADD COLUMN ziel_konto_id INTEGER REFERENCES konten(id);
+ALTER TABLE fixkosten ADD COLUMN wert_id INTEGER REFERENCES werte(id);
+ALTER TABLE fixkosten ADD COLUMN gruppe_id INTEGER REFERENCES gruppen(id);
+ALTER TABLE fixkosten ADD COLUMN auto INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE fixkosten ADD COLUMN pause INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE werte ADD COLUMN isin TEXT;
+ALTER TABLE werte ADD COLUMN seit TEXT;
+ALTER TABLE konten ADD COLUMN seit TEXT;
+ALTER TABLE fahrzeuge ADD COLUMN sorte TEXT NOT NULL DEFAULT 'diesel';
+ALTER TABLE dateien ADD COLUMN reparatur_id INTEGER REFERENCES reparaturen(id) ON DELETE CASCADE;
+CREATE INDEX i_buch_rep ON buchungen(reparatur_id);
+CREATE INDEX i_teile_rep ON teile(reparatur_id);
+"""
+
+
+def _schritt_2(con):
+    """0.1 → 0.2: neue Tabellen; Service-Liste und Reparatur-Kosten werden zu Reparaturen mit Teilen."""
+    for befehl in SCHRITT_2.split(";"):
+        if befehl.strip():
+            con.execute(befehl)
+    heute = date.today().isoformat()
+    con.execute("UPDATE werte SET seit=?", (heute,))
+    con.execute("UPDATE konten SET seit=COALESCE((SELECT MIN(datum) FROM buchungen b WHERE b.konto_id=konten.id OR b.ziel_konto_id=konten.id),?)", (heute,))
+    con.execute("INSERT INTO kurse SELECT id, ?, COALESCE(kurs_eur, wert/100.0) FROM werte WHERE kurs_eur IS NOT NULL OR wert IS NOT NULL", (heute,))
+    con.execute("INSERT INTO fix_preise SELECT id, MIN(naechste, ?), betrag FROM fixkosten", (heute,))
+    con.execute("UPDATE buchungen SET sonder=1 WHERE kategorie_id=(SELECT id FROM kategorien WHERE name='Sonderzahlung' AND art='einnahme')")
+
+    def neu(tabelle, **w):
+        return con.execute(f"INSERT INTO {tabelle}({','.join(w)}) VALUES({','.join('?' * len(w))})", list(w.values())).lastrowid
+    # Kosten für Wartung und Reparatur → je eine Reparatur, die Buchung bleibt als Zahlung
+    for b in con.execute("""SELECT b.*, k.name kat FROM buchungen b JOIN kategorien k ON k.id=b.kategorie_id WHERE b.fahrzeug_id IS NOT NULL
+            AND b.art='ausgabe' AND (k.name IN ('Fahrzeug: Wartung','Fahrzeug: Reparatur') OR b.id IN (SELECT buchung_id FROM service))
+            AND b.id NOT IN (SELECT buchung_id FROM tankungen)""").fetchall():
+        i = neu("reparaturen", fahrzeug_id=b["fahrzeug_id"], name=b["text"] or "Reparatur", datum=b["datum"], km=b["km"], notiz=b["notiz"],
+                art="service" if b["kat"] == "Fahrzeug: Wartung" else "reparatur")
+        con.execute("UPDATE buchungen SET reparatur_id=? WHERE id=?", (i, b["id"]))
+        con.execute("UPDATE dateien SET reparatur_id=? WHERE buchung_id=?", (i, b["id"]))
+    for s in con.execute("SELECT * FROM service").fetchall():
+        r = con.execute("SELECT reparatur_id FROM buchungen WHERE id=?", (s["buchung_id"],)).fetchone() if s["buchung_id"] else None
+        i = r[0] if r and r[0] else neu("reparaturen", fahrzeug_id=s["fahrzeug_id"], name=s["arbeit"], art="service", datum=s["datum"],
+                                        km=s["km"], notiz=s["notiz"])
+        neu("teile", reparatur_id=i, name=s["arbeit"], intervall_km=s["intervall_km"], intervall_monate=s["intervall_monate"], erledigt=s["erledigt"])
+        con.execute("UPDATE dateien SET reparatur_id=? WHERE service_id=?", (i, s["id"]))
+    con.execute("UPDATE dateien SET service_id=NULL")
+    con.execute("DELETE FROM service")                    # Inhalt steht jetzt in reparaturen/teile; Tabelle bleibt leer bestehen
+
+
+SCHRITT_3 = """
+ALTER TABLE buchungen ADD COLUMN fremd INTEGER;
+ALTER TABLE buchungen ADD COLUMN fremd_waehrung TEXT;
+ALTER TABLE buchungen ADD COLUMN fremd_kurs REAL;
+ALTER TABLE buchungen ADD COLUMN bank_id TEXT;
+ALTER TABLE zahlungen ADD COLUMN bank_id TEXT;
+CREATE INDEX i_buch_bank ON buchungen(bank_id);
+CREATE INDEX i_buch_wert ON buchungen(wert_id);
+"""
+
 # Neue Schritte nur HINTEN anhängen, bestehende nie ändern: user_version = Anzahl erledigter Schritte.
 MIGRATIONEN = ["""
 CREATE TABLE konten(id INTEGER PRIMARY KEY, name TEXT NOT NULL, symbol TEXT, farbe TEXT, start INTEGER NOT NULL DEFAULT 0,
@@ -154,7 +249,7 @@ CREATE TABLE verlauf(datum TEXT PRIMARY KEY, konten INTEGER NOT NULL, papiere IN
 CREATE INDEX i_buch_datum ON buchungen(datum);
 CREATE INDEX i_buch_fz ON buchungen(fahrzeug_id);
 CREATE INDEX i_tank_fz ON tankungen(fahrzeug_id, km);
-"""]
+""", _schritt_2, SCHRITT_3]
 
 # Vermögenswerte: art → (Bezeichnung, Symbol, Farbe, hat Stückzahl und Kurs)
 WERTARTEN = {"aktie": ("Aktie", "verlauf", "#2563eb", True), "etf": ("ETF / Fonds", "diagramm", "#7c3aed", True),
@@ -163,7 +258,7 @@ WERTARTEN = {"aktie": ("Aktie", "verlauf", "#2563eb", True), "etf": ("ETF / Fond
 
 START_KATEGORIEN = [
     ("Gehalt", "einnahme", "gehalt", "#16a34a"), ("Sonderzahlung", "einnahme", "stern", "#0d9488"),
-    ("Verkauf", "einnahme", "tag", "#65a30d"), ("Sonstige Einnahme", "einnahme", "geld", "#6b7280"),
+    ("Zivildienst / Bundesheer", "einnahme", "schild", "#65a30d"), ("Verkauf", "einnahme", "tag", "#65a30d"), ("Dividende", "einnahme", "verlauf", "#7c3aed"), ("Zinsen", "einnahme", "bank", "#2563eb"), ("Sonstige Einnahme", "einnahme", "geld", "#6b7280"),
     ("Wohnen", "ausgabe", "haus", "#2563eb"), ("Lebensmittel", "ausgabe", "einkauf", "#16a34a"),
     ("Essen gehen", "ausgabe", "essen", "#ea580c"), ("Versicherung", "ausgabe", "schild", "#0891b2"),
     ("Handy & Internet", "ausgabe", "wlan", "#7c3aed"), ("Abos & Mitgliedschaften", "ausgabe", "wiederholen", "#db2777"),
@@ -173,9 +268,24 @@ START_KATEGORIEN = [
     ("Sprit", "ausgabe", "zapfsaeule", "#b45309"), ("Fahrzeug: Kauf", "ausgabe", "auto", "#374151"),
     ("Fahrzeug: Wartung", "ausgabe", "tropfen", "#0f766e"), ("Fahrzeug: Reparatur", "ausgabe", "werkzeug", "#dc2626"),
     ("Fahrzeug: Zubehör", "ausgabe", "box", "#7c3aed"), ("Fahrzeug: Gebühren", "ausgabe", "rechnung", "#6b7280"),
-    ("Fahrzeug: Fixkosten", "ausgabe", "schild", "#1d4ed8"), ("Sonstiges", "ausgabe", "tag", "#6b7280")]
+    ("Vignette & Maut", "ausgabe", "karte", "#1d4ed8"), ("Sonstiges", "ausgabe", "tag", "#6b7280")]
 
-BILDENDUNGEN = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
+HEIC = {".heic", ".heif"}
+BILDENDUNGEN = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"} | HEIC
+
+
+def heic_lesen(pfad):
+    """iPhone-Foto als QImage oder None, wenn es sich nicht lesen lässt."""
+    try:
+        import pi_heif
+        from PySide6.QtGui import QImage
+        h = pi_heif.open_heif(str(pfad), convert_hdr_to_8bit=True)
+        fmt = QImage.Format_RGBA8888 if h.mode == "RGBA" else QImage.Format_RGB888
+        return QImage(bytes(h.data), h.size[0], h.size[1], h.stride, fmt).copy()
+    except Exception:  # noqa: BLE001 – dann wird das Original unverändert übernommen
+        return None
+
+
 SPALTEN = {}
 
 
@@ -197,8 +307,29 @@ class Database:
         if stand > len(MIGRATIONEN):
             self.con.close()
             raise RuntimeError("Diese Daten wurden mit einer neueren Monetly-Version angelegt. Bitte Monetly aktualisieren.")
+        if 0 < stand < len(MIGRATIONEN):         # vor dem Umbau eine Kopie der Datenbank zurücklegen
+            kopie = sqlite3.connect(self.data_dir / f"daten.db.vor-schritt-{stand + 1}")
+            self.con.backup(kopie)
+            kopie.close()
         for i in range(stand, len(MIGRATIONEN)):
-            self.con.executescript(f"BEGIN;{MIGRATIONEN[i]};PRAGMA user_version={i + 1};COMMIT;")
+            m = MIGRATIONEN[i]
+            if isinstance(m, str):
+                self.con.executescript(f"BEGIN;{m};PRAGMA user_version={i + 1};COMMIT;")
+                continue
+            self.con.commit()
+            iso, self.con.isolation_level = self.con.isolation_level, None
+            self.con.execute("PRAGMA foreign_keys=OFF")
+            self.con.execute("BEGIN")
+            try:
+                m(self.con)
+                self.con.execute(f"PRAGMA user_version={i + 1}")
+                self.con.execute("COMMIT")
+            except Exception:
+                self.con.execute("ROLLBACK")
+                self.con.close()
+                raise
+            self.con.execute("PRAGMA foreign_keys=ON")
+            self.con.isolation_level = iso
         if stand == 0:
             self.con.executemany("INSERT INTO kategorien(name,art,symbol,farbe) VALUES(?,?,?,?)", START_KATEGORIEN)
             self.con.commit()
@@ -260,7 +391,8 @@ class Database:
         fz = self.one("SELECT name FROM fahrzeuge WHERE id=?", (w["fahrzeug_id"],))
         ort = w.get("betreiber") or w.get("ort")
         b = dict(art="ausgabe", datum=w["datum"], betrag=w["betrag"], text=f"Tanken {fz['name']}" + (f" – {ort}" if ort else ""),
-                 fahrzeug_id=w["fahrzeug_id"], km=w["km"], konto_id=w.get("konto_id"), notiz=w.get("notiz"))
+                 fahrzeug_id=w["fahrzeug_id"], km=w["km"], konto_id=w.get("konto_id"), notiz=w.get("notiz"),
+                 **{k: w.get(k) for k in ("fremd", "fremd_waehrung", "fremd_kurs")})
         t = {k: w.get(k) for k in ("fahrzeug_id", "km", "ml", "preis", "ort", "land", "betreiber")}
         t["voll"] = int(w.get("voll", 1))
         with self.con:
@@ -276,15 +408,26 @@ class Database:
         """Buchungen samt Tankung, Service und angehängten Dateien löschen."""
         ids = list(ids)
         q = ",".join("?" * len(ids))
-        pfade = [r["pfad"] for r in self.all(
-            f"SELECT pfad FROM dateien WHERE buchung_id IN ({q}) OR service_id IN "
-            f"(SELECT id FROM service WHERE buchung_id IN ({q}))", ids + ids)]
-        self.run(f"DELETE FROM buchungen WHERE id IN ({q})", ids)
+        with self.con:                          # Belege einer Reparatur bleiben bei der Reparatur
+            self.con.execute(f"UPDATE dateien SET buchung_id=NULL WHERE reparatur_id IS NOT NULL AND buchung_id IN ({q})", ids)
+            pfade = [r["pfad"] for r in self.all(f"SELECT pfad FROM dateien WHERE buchung_id IN ({q})", ids)]
+            self.con.execute(f"DELETE FROM buchungen WHERE id IN ({q})", ids)
+        self._dateien_weg(pfade)
+
+    def reparatur_loeschen(self, ids):
+        """Reparaturen samt Teilen, Zahlungen und Dateien löschen."""
+        ids = list(ids)
+        q = ",".join("?" * len(ids))
+        with self.con:
+            pfade = [r["pfad"] for r in self.all(f"SELECT pfad FROM dateien WHERE reparatur_id IN ({q}) OR buchung_id IN "
+                                                 f"(SELECT id FROM buchungen WHERE reparatur_id IN ({q}))", ids + ids)]
+            self.con.execute(f"DELETE FROM buchungen WHERE reparatur_id IN ({q})", ids)
+            self.con.execute(f"DELETE FROM reparaturen WHERE id IN ({q})", ids)
         self._dateien_weg(pfade)
 
     # ------------------------------------------------------------ Dateien (Belege, Fotos)
     def datei_hinzufuegen(self, quelle, verkleinern=True, **bezug):
-        """Kopiert eine Datei in den Datenordner. Das Original bleibt unverändert. bezug: buchung_id/service_id/fahrzeug_id."""
+        """Kopiert eine Datei in den Datenordner. Das Original bleibt unverändert. bezug: buchung_id/reparatur_id/fahrzeug_id."""
         quelle = Path(quelle)
         heute = date.today()
         ordner = self.data_dir / "dateien" / str(heute.year)
@@ -302,9 +445,11 @@ class Database:
     def _bild_klein(quelle, ziel, kante=2000):
         from PySide6.QtCore import QSize, Qt
         from PySide6.QtGui import QImageReader
-        r = QImageReader(str(quelle))
-        r.setAutoTransform(True)
-        bild = r.read()
+        bild = heic_lesen(quelle) if Path(quelle).suffix.lower() in HEIC else None
+        if bild is None:
+            r = QImageReader(str(quelle))
+            r.setAutoTransform(True)
+            bild = r.read()
         if bild.isNull():
             return False
         if max(bild.width(), bild.height()) > kante:

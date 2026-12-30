@@ -4,30 +4,38 @@ from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QCheckBox, QFileDialog, QGridLayout, QHBoxLayout, QListWidget, QListWidgetItem, QMenu, QStackedWidget, QTabWidget,
+from PySide6.QtWidgets import (QCheckBox, QFileDialog, QGridLayout, QHBoxLayout, QListWidget, QListWidgetItem, QMenu, QPushButton, QStackedWidget,
+                               QTabWidget,
                                QVBoxLayout, QWidget)
 
 from . import dialoge as D
+from . import dialoge_fahrzeug as DF
+from . import dialoge_geld as DG
 from . import icons
 from . import rechnen as R
-from .core import datum, euro, zahl
+from . import theme as T
+from .core import REPARATURARTEN, datum, euro, zahl
+from .linien import Linien
 from .widgets import (BLAU, DATEIFILTER, GRAU, GRUEN, ROT, Diagramm, Fortschritt, Kennzahl, Liste, Seite, fragen, karte, knopf, label, leeren,
                       neu_knopf, rollflaeche, vorschau)
 
+REP = "Reparaturen/Service/Sonstiges"
+FILTER = [("alle", "Alle"), ("reparatur", "Reparaturen"), ("service", "Service"), ("sonstiges", "Sonstiges"), ("offen", "Geplant / in Arbeit"), ("ohne", "Ohne Datum")]
 STUFE = {"faellig": (ROT, "überfällig"), "bald": ("#d97706", "bald fällig"), "ok": (GRUEN, "in Ordnung"), "": (GRAU, "")}
 
 
 class Fahrzeuge(Seite):
     def __init__(self, main):
-        super().__init__(main, "fahrzeuge", "Fahrzeuge", "Doppelklick oder „Öffnen“ zeigt Tankbuch, Kosten, Service und Unterlagen.")
+        super().__init__(main, "fahrzeuge", "Fahrzeuge", "Doppelklick oder „Öffnen“ zeigt Tankbuch, Reparaturen, Service und Unterlagen.")
         self.fz = None
         self.b_zurueck = knopf("Alle Fahrzeuge", self.zurueck, "zurueck")
         self.kopf.insertWidget(0, self.b_zurueck)
         self.b_neu = neu_knopf([("Tanken", "zapfsaeule", lambda: main.neue_tankung(self.fz)),
-                                ("Reparatur / Service", "werkzeug", lambda: main.neue_buchung("ausgabe", self._vorgabe("Fahrzeug: Reparatur"), service=True)),
-                                ("Andere Ausgabe", "ausgaben", lambda: main.neue_buchung("ausgabe", self._vorgabe(None))),
-                                ("Service ohne Kosten", "haken", self._service),
-                                ("Fixkosten (Versicherung, Vignette …)", "wiederholen", lambda: main.dialog(D.FixDialog(self, self.db, fahrzeug=self.fz))),
+                                ("Reparatur", "werkzeug", lambda: self._rep("reparatur")),
+                                ("Service", "tropfen", lambda: self._rep("service")),
+                                ("Andere Ausgabe (Zubehör, Gebühren …)", "ausgaben", lambda: main.neue_buchung("ausgabe", self._vorgabe())),
+                                ("Fixkosten (Versicherung, ÖAMTC …)", "wiederholen", lambda: main.dialog(DG.FixDialog(self, self.db, fahrzeug=self.fz))),
+                                ("Wechselkennzeichen / gemeinsame Kosten", "tauschen", lambda: main.dialog(DF.GruppeDialog(self, self.db))),
                                 ("Fahrzeug", "auto", lambda: main.dialog(D.FahrzeugDialog(self, self.db)))])
         self.kopf.addWidget(self.b_neu)
         self.b_bearb = knopf("Bearbeiten", lambda: main.dialog(D.FahrzeugDialog(self, self.db, self.fz)), "stift")
@@ -48,17 +56,13 @@ class Fahrzeuge(Seite):
         self.stapel.addWidget(w)
         self._detail()
 
-    def _vorgabe(self, kat):
+    def _vorgabe(self):
         fz = self.fz or self.db.wert("SELECT fahrzeug_id FROM tankungen ORDER BY id DESC LIMIT 1") or self.db.wert("SELECT id FROM fahrzeuge WHERE archiv=0")
-        d = dict(art="ausgabe", fahrzeug_id=fz)
-        if kat:
-            with self.db.con:
-                d["kategorie_id"] = self.db.kategorie(kat)
-        return d
+        return dict(art="ausgabe", fahrzeug_id=fz)
 
-    def _service(self):
-        f = self._vorgabe(None)["fahrzeug_id"]
-        self.main.dialog(D.ServiceDialog(self, self.db, f)) if f else self.main.dialog(D.FahrzeugDialog(self, self.db))
+    def _rep(self, art):
+        f = self._vorgabe()["fahrzeug_id"]
+        self.main.dialog(DF.ReparaturDialog(self, self.db, f, art=art)) if f else self.main.dialog(D.FahrzeugDialog(self, self.db))
 
     # ------------------------------------------------------------ Detailseite aufbauen
     def _detail(self):
@@ -79,7 +83,8 @@ class Fahrzeuge(Seite):
         v.addLayout(g)
         h = QHBoxLayout()
         f, vv = karte("Verbrauch und Preis pro Liter")
-        self.d_verbrauch, self.d_preis = Diagramm(190), Diagramm(150)
+        self.d_verbrauch, self.d_preis = Diagramm(190), Linien(165)
+        self.d_preis.punkt_geklickt.connect(lambda i: self.main.dialog(D.TankDialog(self, self.db, id_=i)))
         vv.addWidget(self.d_verbrauch)
         vv.addWidget(self.d_preis)
         h.addWidget(f, 3)
@@ -96,29 +101,52 @@ class Fahrzeuge(Seite):
                                           ("preis", "Preis/l", 85), ("betrag", "Betrag", 95), ("verbrauch", "l/100 km", 90), ("k100", "€/100 km", 90), ("land", "Land", 60),
                                           ("notiz", "Notiz", 160)], self._tankmenue, versteckt=("notiz",))
         self.l_tank.geoeffnet.connect(lambda i: self.main.dialog(D.TankDialog(self, self.db, id_=i)))
-        self.l_kost = Liste(c, "fzkosten", [("datum", "Datum", 110), ("text", "Bezeichnung", 260), ("kat", "Kategorie", 200), ("km", "km-Stand", 100), ("betrag", "Betrag", 110),
-                                            ("belege", "Fotos/Belege", 100), ("notiz", "Notiz", 200)], self.main.buchung_menue)
-        self.l_kost.geoeffnet.connect(self.main.buchung_oeffnen)
-        self.l_serv = Liste(c, "service", [("stand", "Status", 120), ("arbeit", "Arbeit", 240), ("datum", "Gemacht am", 110), ("km", "Bei", 80), ("iv", "Intervall", 190),
-                                           ("naechste", "Wieder fällig", 160), ("noch", "Noch", 160), ("notiz", "Notiz", 180)], self._servicemenue, versteckt=("notiz",))
-        self.l_serv.geoeffnet.connect(self._service_auf)
-        for l_ in (self.l_tank, self.l_kost, self.l_serv):
-            l_.sortiere("datum")
-        self.summen = {}
-        for n, l_ in (("Tanken", self.l_tank), ("Kosten & Reparaturen", self.l_kost), ("Service", self.l_serv)):
-            w = QWidget()
-            v = QVBoxLayout(w)
-            v.setContentsMargins(0, 12, 0, 0)
-            v.addWidget(l_, 1)
-            self.summen[n] = label("", "sumLabel")
-            self.summen[n].setAlignment(Qt.AlignRight)
-            v.addWidget(self.summen[n])
-            self.reiter.addTab(w, n.replace("&", "&&"))
+        self.l_tank.sortiere("datum")
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 12, 0, 0)
+        v.addWidget(self.l_tank, 1)
+        self.s_tank = label("", "sumLabel")
+        self.s_tank.setAlignment(Qt.AlignRight)
+        v.addWidget(self.s_tank)
+        self.reiter.addTab(w, "Tanken")
+        # Reparaturen/Service/Sonstiges. ids: Reparaturen positiv, andere Buchungen negativ
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 12, 0, 0)
+        f, self.v_faellig = karte("Als Nächstes fällig", "wiederholen")
+        v.addWidget(f)
+        h = QHBoxLayout()
+        self.chips, self.filter = {}, "alle"
+        for k, t in FILTER:
+            b = QPushButton(t)
+            b.setObjectName("filterChip")
+            b.setCheckable(True)
+            b.clicked.connect(lambda _=0, k=k: self._filtern(k))
+            self.chips[k] = b
+            h.addWidget(b)
+        h.addStretch()
+        h.addWidget(knopf("Service-Mappe …", self._mappe, "export", tip="Alle Arbeiten mit Fotos als PDF, z. B. für den Verkauf"))
+        self.b_zus = knopf("Zusammenfassen …", lambda: self._zusammen(self.l_rep.auswahl()), "kopieren", tip="Mehrere markierte Einträge zu einer Reparatur machen")
+        h.addWidget(self.b_zus)
+        v.addLayout(h)
+        self.l_rep = Liste(c, "reparaturen", [("datum", "Datum", 105), ("name", "Bezeichnung", 215), ("art", "Art", 110), ("teile", "Teile und Arbeiten", 260), ("km", "km-Stand", 80),
+                                              ("betrag", "Gesamtpreis", 110), ("faellig", "Wieder fällig", 180), ("status", "Status", 100), ("belege", "Fotos", 60), ("notiz", "Notiz", 180)],
+                           self._repmenue, dehnen="teile", versteckt=("status", "notiz"))
+        self.l_rep.sortiere("datum")
+        self.l_rep.geoeffnet.connect(self._rep_auf)
+        self.l_rep.itemSelectionChanged.connect(lambda: self.b_zus.setEnabled(len(self.l_rep.auswahl()) > 1))
+        v.addWidget(self.l_rep, 1)
+        self.s_rep = label("", "sumLabel")
+        self.s_rep.setAlignment(Qt.AlignRight)
+        v.addWidget(self.s_rep)
+        self.reiter.addTab(w, REP)
         w = QWidget()
         v = QVBoxLayout(w)
         v.setContentsMargins(0, 12, 0, 0)
         h = QHBoxLayout()
         h.addWidget(knopf("Datei hinzufügen …", self._datei_neu, "plus"))
+        h.addWidget(knopf("Service-Mappe als PDF …", self._mappe, "export"))
         h.addWidget(label("Zulassung, Kaufvertrag, Polizze und alle Fotos aus Reparaturen", "hint"))
         h.addStretch()
         v.addLayout(h)
@@ -191,6 +219,22 @@ class Fahrzeuge(Seite):
                 v.addWidget(label(f"● {s['arbeit']} {STUFE[s['stufe']][1]}", farbe=STUFE[s["stufe"]][0]))
             f.mouseDoubleClickEvent = lambda _e, a=x["id"]: self.oeffnen(a)
             self.g.addWidget(f, i // 2, i % 2, Qt.AlignTop)
+        gr = self.db.all("SELECT * FROM gruppen WHERE archiv=0 ORDER BY name")
+        for i, x in enumerate(gr, len(rows) + len(rows) % 2):
+            f, v = karte(x["name"], x["symbol"] or "tauschen")
+            t = R.anteile(self.db, x["id"])
+            mit = self.db.all("SELECT f.id, f.name FROM gruppe_fahrzeuge g JOIN fahrzeuge f ON f.id=g.fahrzeug_id WHERE g.gruppe_id=? ORDER BY f.name", (x["id"],))
+            v.addWidget(label(" · ".join(f"{m['name']} <b>{zahl(100 * t[m['id']], 0)} %</b>" if m["id"] in t else m["name"] for m in mit), umbruch=True))
+            ges = self.db.wert("SELECT SUM(CASE art WHEN 'einnahme' THEN -betrag ELSE betrag END) FROM buchungen WHERE gruppe_id=?", (x["id"],)) or 0
+            v.addWidget(label(f"Bisher {euro(ges)}. " + ("Aufgeteilt nach gefahrenen km, heuer noch vorläufig." if x["modus"] == "km" and t else
+                                                         "Noch nicht aufteilbar: Dafür braucht jedes Fahrzeug mindestens zwei Tankungen mit km-Stand." if x["modus"] == "km" else ""), "hint", True))
+            h = QHBoxLayout()
+            h.addWidget(knopf("Ausgabe", lambda a=x["id"]: self.main.neue_buchung("ausgabe", dict(art="ausgabe", gruppe_id=a)), "ausgaben"))
+            h.addWidget(knopf("Fixkosten", lambda a=x["id"]: self.main.dialog(DG.FixDialog(self, self.db, vorgabe=dict(gruppe_id=a))), "wiederholen"))
+            h.addWidget(knopf("Bearbeiten", lambda a=x["id"]: self.main.dialog(DF.GruppeDialog(self, self.db, a)), "stift"))
+            h.addStretch()
+            v.addLayout(h)
+            self.g.addWidget(f, i // 2, i % 2, Qt.AlignTop)
         if not rows:
             f, v = karte("Los geht's")
             v.addWidget(label("Lege dein erstes Fahrzeug an oder übernimm deine Auto-Kosten-Excel.", umbruch=True))
@@ -202,7 +246,7 @@ class Fahrzeuge(Seite):
             self.g.addWidget(f, 0, 0, 1, 2)
         for z in range(self.g.rowCount()):
             self.g.setRowStretch(z, 0)
-        self.g.setRowStretch(len(rows) // 2 + 1, 1)
+        self.g.setRowStretch((len(rows) + len(gr)) // 2 + 2, 1)
         self.g.setColumnStretch(0, 1)
         self.g.setColumnStretch(1, 1)
 
@@ -219,7 +263,7 @@ class Fahrzeuge(Seite):
         k["km"].setzen(f"{zahl(w['km'])} {e}" if w["km"] else "–", sub=f"{zahl(w['gefahren'])} {e} seit {datum(w['start_datum'])}" if w["gefahren"] else " ")
         k["verbrauch"].setzen(self._verbrauch(w["verbrauch"], e), sub=f"Bester Wert {zahl(w['bester'] / teiler, 2)}" if w["bester"] else " ")
         k["betrieb"].setzen(f"{zahl(w['betrieb_km'], 2)} €" if w["betrieb_km"] else "–", sub="Sprit, Wartung, Reparaturen …", titel=f"Kosten pro {e}")
-        k["gesamt"].setzen(euro(w["gesamt"]), ROT, "inklusive Kauf")
+        k["gesamt"].setzen(euro(w["gesamt"]), ROT, f"inklusive Kauf, {euro(w['gemeinsam'])} Anteil an gemeinsamen" if w["gemeinsam"] else "inklusive Kauf")
         k["sprit"].setzen(euro(w["sprit"]), sub=f"{w['tankungen']} × getankt, Ø {zahl(w['preis'], 3)} €/l" if w["preis"] else " ")
         k["letzter"].setzen(self._verbrauch(w["letzter"], e), sub=" ")
         k["s100"].setzen(f"{zahl(w['sprit100'] / 100 / teiler, 2)} €" if w["sprit100"] else "–", sub=" ", titel=f"Sprit pro {je}")
@@ -228,7 +272,14 @@ class Fahrzeuge(Seite):
         mit = [x for x in t if x["verbrauch"]]
         self.d_verbrauch.setzen([datum(x["datum"])[:6] for x in mit], [("l/100 km" if e == "km" else "l/h", BLAU, [x["verbrauch"] / teiler for x in mit], "linie")],
                                 lambda v: zahl(v, 1))
-        self.d_preis.setzen([datum(x["datum"])[:6] for x in t], [("€ pro Liter", "#d97706", [x["preis"] / 1000 for x in t], "linie")], lambda v: zahl(v, 2))
+        gebiet = self.main.config.get("sprit_gebiet", "Oberösterreich")
+        ab = min((x["datum"] for x in t if x["datum"]), default="9")
+        markt = [(z["datum"], z["median"] / 1000) for z in self.db.all("SELECT * FROM spritpreise WHERE gebiet=? AND sorte=? AND datum>=? ORDER BY datum", (gebiet, r["sorte"], ab))]
+        eigene = [(x["datum"], x["preis"] / 1000) for x in t if x["datum"]]
+        li = ([dict(key="m", name=f"Durchschnitt {gebiet}", farbe="#9ca3af", punkte=markt)] if markt else []) + [
+            dict(key="e", name="Mein Preis pro Liter", farbe="#d97706", punkte=eigene, breit=True)]
+        self.d_preis.setzen(li, lambda v: zahl(v, 2), [dict(id=x["id"], datum=x["datum"], wert=x["preis"] / 1000, farbe="#d97706", text=f"{datum(x['datum'])}\n{zahl(x['preis'] / 1000, 3)} €/l · "
+                                                            f"{zahl(x['ml'] / 1000, 2)} l · {euro(x['betrag'])}") for x in t if x["datum"]])
         leeren(self.v_kat)
         self.v_kat.addWidget(label("AUSGABEN NACH KATEGORIE", "cardTitle"))
         gr = max((x["summe"] for x in w["kategorien"]), default=1)
@@ -251,39 +302,12 @@ class Fahrzeuge(Seite):
             preis=(zahl(x["preis"] / 1000, 3), x["preis"]), betrag=(euro(x["betrag"]), x["betrag"]),
             verbrauch=(zahl(x["verbrauch"] / teiler, 2) if x["verbrauch"] else "", x["verbrauch"] or 0),
             k100=(zahl(x["kosten100"] / 100 / teiler, 2) if x["kosten100"] else "", x["kosten100"] or 0), land=x["land"], notiz=x["notiz"])) for x in t])
-        self.summen["Tanken"].setText(f"{len(t)} Tankungen · {zahl(w['liter'], 2)} l · {euro(w['sprit'])}" + ("  ·  ◐ = nicht voll" if any(not x["voll"] for x in t) else ""))
-        # Kosten
-        ko = self.db.all("""SELECT b.*, k.name kat, k.symbol, k.farbe, (SELECT COUNT(*) FROM dateien d WHERE d.buchung_id=b.id) n FROM buchungen b
-            LEFT JOIN kategorien k ON k.id=b.kategorie_id WHERE b.fahrzeug_id=? AND b.id NOT IN (SELECT buchung_id FROM tankungen)""", (fz,))
-        out, sm = [], 0
-        for x in ko:
-            c = -x["betrag"] if x["art"] == "einnahme" else x["betrag"]
-            sm += c
-            out.append((x["id"], dict(datum=(datum(x["datum"]), x["datum"] or ""), text=x["text"], betrag=(euro(c), c, GRUEN if c < 0 else None),
-                                      kat=(x["kat"] or "ohne Kategorie", (x["kat"] or "").lower(), x["farbe"], x["symbol"] or "tag"), notiz=x["notiz"],
-                                      km=(zahl(x["km"]) if x["km"] is not None else "", x["km"] or 0), belege=(str(x["n"]), x["n"], GRAU, "clip") if x["n"] else ("", 0))))
-        self.l_kost.fuellen(out)
-        self.summen["Kosten & Reparaturen"].setText(f"{len(ko)} Einträge · {euro(sm)} (ohne Sprit)")
-        # Service
-        sv = R.service_stand(self.db, fz)
-        self.service = {x["id"]: x for x in sv}
-        out = []
-        for x in sv:
-            f, tx = STUFE[x["stufe"]]
-            iv = " oder ".join(y for y in (f"{zahl(x['intervall_km'])} {e}" if x["intervall_km"] else "", f"{x['intervall_monate']} Monate" if x["intervall_monate"] else "") if y)
-            noch = " / ".join(y for y in (f"{zahl(x['noch_km'])} {e}" if x["noch_km"] is not None else "", f"{zahl(x['noch_tage'])} Tage" if x["noch_tage"] is not None else "") if y)
-            weg = x["ueberholt"] or x["erledigt"]
-            out.append((x["id"], dict(
-                stand=("wieder gemacht" if x["ueberholt"] else tx or "kein Intervall", {"faellig": "0", "bald": "1", "ok": "2"}.get(x["stufe"], "3"), f),
-                arbeit=x["arbeit"], datum=(datum(x["datum"], ""), x["datum"] or ""), km=(zahl(x["km"]) if x["km"] is not None else "", x["km"] or 0), iv=iv or "–",
-                naechste=" / ".join(y for y in (zahl(x["bei_km"]) if x["bei_km"] else "", datum(x["bei_datum"], "")) if y), noch="" if weg else noch, notiz=x["notiz"])))
-        self.l_serv.fuellen(out)
-        n = sum(1 for x in sv if not x["intervall_km"] and not x["intervall_monate"] and not x["ueberholt"])
-        self.summen["Service"].setText(f"{n} Arbeiten ohne Intervall. Mit Rechtsklick kannst du es für mehrere auf einmal festlegen." if n else "")
+        self.s_tank.setText(f"{len(t)} Tankungen · {zahl(w['liter'], 2)} l · {euro(w['sprit'])}" + ("  ·  ◐ = nicht voll" if any(not x["voll"] for x in t) else ""))
+        self._rep_liste()
         # Unterlagen
         self.l_dat.clear()
-        for x in self.db.all("""SELECT d.*, COALESCE(b.text, s.arbeit) zu FROM dateien d LEFT JOIN buchungen b ON b.id=d.buchung_id LEFT JOIN service s ON s.id=d.service_id
-                WHERE d.fahrzeug_id=? OR b.fahrzeug_id=? OR s.fahrzeug_id=? ORDER BY d.id DESC""", (fz, fz, fz)):
+        for x in self.db.all("""SELECT d.*, COALESCE(r.name, b.text) zu FROM dateien d LEFT JOIN buchungen b ON b.id=d.buchung_id LEFT JOIN reparaturen r ON r.id=d.reparatur_id
+                WHERE d.fahrzeug_id=? OR b.fahrzeug_id=? OR r.fahrzeug_id=? ORDER BY d.id DESC""", (fz, fz, fz)):
             p = self.db.datei_pfad(x)
             it = QListWidgetItem(vorschau(p, 100), Path(x["name"]).stem[:24] + (f"\n{x['zu'][:24]}" if x["zu"] else ""))
             it.setToolTip(x["name"] + (f"\n{x['zu']}" if x["zu"] else ""))
@@ -297,29 +321,145 @@ class Fahrzeuge(Seite):
             m.addAction("Bearbeiten …", lambda: self.l_tank.geoeffnet.emit(ids[0]))
         m.addAction("Löschen …", lambda: self.main.buchungen_loeschen(b))
 
-    def _service_auf(self, i):
-        b = self.service[i]["buchung_id"]
-        self.main.buchung_oeffnen(b) if b else self.main.dialog(D.ServiceDialog(self, self.db, self.fz, i))
+    # ------------------------------------------------------------ Reparaturen/Service/Sonstiges
+    def _filtern(self, k):
+        self.filter = k
+        self._rep_liste()
 
-    def _servicemenue(self, m, ids):
-        if len(ids) == 1:
-            m.addAction("Bearbeiten …", lambda: self._service_auf(ids[0]))
-        m.addAction("Intervall festlegen …", lambda: self._intervall(ids))
-        ohne = [i for i in ids if not self.service[i]["buchung_id"]]
-        if ohne:
-            m.addAction("Löschen …", lambda: self._service_weg(ohne))
+    def _rep_liste(self):
+        fz = self.fz
+        stand = R.service_stand(self.db, fz)
+        leeren(self.v_faellig)
+        self.v_faellig.addWidget(label("ALS NÄCHSTES FÄLLIG", "cardTitle"))
+        rang = {"faellig": 0, "bald": 1, "ok": 2}
+        naechste = sorted((x for x in stand if x["stufe"]), key=lambda x: (rang[x["stufe"]], x["noch_tage"] if x["noch_tage"] is not None else (x["noch_km"] or 0) / 40))
+        for x in naechste[:4]:
+            b = QPushButton(f"{x['arbeit']}: {R.noch_text(x)}".replace("&", "&&"))
+            b.setObjectName("todoItem")
+            b.setStyleSheet(f"border-left: 3px solid {T.c(STUFE[x['stufe']][0])}")
+            b.setToolTip(" / ".join(y for y in (f"bei {zahl(x['bei_km'])} {x['einheit']}" if x["bei_km"] else "", f"am {datum(x['bei_datum'])}" if x["bei_datum"] else "") if y)
+                         + f"\nzuletzt: {x['reparatur']} ({datum(x['datum'])})")
+            b.clicked.connect(lambda _=0, i=x["id"]: self._faellig_menue(i))
+            self.v_faellig.addWidget(b)
+        if not naechste:
+            self.v_faellig.addWidget(label("Nichts vorgemerkt. Trage bei einem Teil „Wieder nach km“ oder „oder Monaten“ ein, dann erscheint es hier.", "hint", True))
+        je = {}
+        for x in stand:
+            if x["stufe"]:
+                je.setdefault(x["reparatur_id"], []).append(x)
+        out, zaehl = [], dict.fromkeys(self.chips, 0)
+        for r in self.db.all("""SELECT r.*, (SELECT SUM(betrag) FROM buchungen WHERE reparatur_id=r.id) summe, (SELECT COUNT(*) FROM buchungen WHERE reparatur_id=r.id) n,
+                (SELECT GROUP_CONCAT(name, ', ') FROM teile WHERE reparatur_id=r.id) teile, (SELECT COUNT(*) FROM dateien WHERE reparatur_id=r.id) belege
+                FROM reparaturen r WHERE fahrzeug_id=?""", (fz,)):
+            t, sym, farb = REPARATURARTEN[r["art"]]
+            fa = min(je.get(r["id"], []), key=lambda x: rang[x["stufe"]], default=None)
+            offen = r["status"] != "fertig"
+            out.append((r["id"], r["art"], offen, r["datum"], r["summe"] or 0, dict(
+                name=r["name"] + (f"  ({DF.STATUS[r['status']]})" if offen else ""), art=(t, t.lower(), farb, sym), teile=r["teile"] if r["teile"] != r["name"] else "",
+                betrag=(euro(r["summe"]) + (f" ({r['n']} Zahlungen)" if r["n"] > 1 else "") if r["summe"] else "–", r["summe"] or 0), status=DF.STATUS[r["status"]],
+                faellig=(R.noch_text(fa).split(",")[0], rang[fa["stufe"]], STUFE[fa["stufe"]][0]) if fa else ("", 9)), r))
+        for r in self.db.all("""SELECT b.*, k.name kat, k.symbol, k.farbe, CASE b.art WHEN 'einnahme' THEN -b.betrag ELSE b.betrag END summe,
+                (SELECT COUNT(*) FROM dateien WHERE buchung_id=b.id) belege FROM buchungen b LEFT JOIN kategorien k ON k.id=b.kategorie_id
+                WHERE b.fahrzeug_id=? AND b.reparatur_id IS NULL AND b.id NOT IN (SELECT buchung_id FROM tankungen)""", (fz,)):
+            kat = (r["kat"] or "Sonstiges").replace("Fahrzeug: ", "")
+            out.append((-r["id"], "sonstiges", False, r["datum"], r["summe"], dict(
+                name=r["text"], art=(kat, kat.lower(), r["farbe"], r["symbol"] or "tag"), teile="", status="", faellig=("", 9),
+                betrag=(euro(r["summe"]), r["summe"], GRUEN if r["summe"] < 0 else None)), r))
+        zeilen, summe = [], 0
+        for i, art, offen, d, c, w, r in out:
+            passt = dict(alle=True, reparatur=art == "reparatur", service=art == "service", sonstiges=art == "sonstiges", offen=offen, ohne=not d)
+            for k, an in passt.items():
+                zaehl[k] += an
+            if passt[self.filter]:
+                summe += c
+                w.update(datum=(datum(d), d or ""), km=(zahl(r["km"]) if r["km"] is not None else "", r["km"] or 0), notiz=r["notiz"],
+                         belege=(str(r["belege"]), r["belege"], GRAU, "clip") if r["belege"] else ("", 0))
+                zeilen.append((i, w))
+        self.l_rep.fuellen(zeilen)
+        for (k, t) in FILTER:
+            b = self.chips[k]
+            b.setChecked(k == self.filter)
+            b.setText(f"{t}  {zaehl[k]}" if k != "alle" and zaehl[k] else t)
+            b.setVisible(k in ("alle", self.filter) or bool(zaehl[k]))
+        self.b_zus.setEnabled(len(self.l_rep.auswahl()) > 1)
+        g = R.gemeinsame(self.db, fz)
+        self.s_rep.setText(f"{len(zeilen)} Einträge · {euro(summe)} (ohne Sprit)" + (f" · dazu {euro(sum(m for _b, m in g))} Anteil an gemeinsamen Kosten" if g else ""))
 
-    def _intervall(self, ids):
-        d = IntervallDialog(self, self.db, ids)
+    def _rep_auf(self, i):
+        self.main.dialog(DF.ReparaturDialog(self, self.db, id_=i)) if i > 0 else self.main.buchung_oeffnen(-i)
+
+    def _faellig_menue(self, teil):
+        t = self.db.one("SELECT t.*, r.fahrzeug_id FROM teile t JOIN reparaturen r ON r.id=t.reparatur_id WHERE t.id=?", (teil,))
+        m = QMenu(self)
+        m.addAction("Wieder gemacht: neu eintragen …", lambda: self._nochmal(t["reparatur_id"]))
+        m.addAction("Letzten Eintrag öffnen …", lambda: self._rep_auf(t["reparatur_id"]))
+        m.addAction("Intervall ändern …", lambda: self.main.dialog(DF.IntervallDialog(self, self.db, [teil])))
+        m.addAction("Nicht mehr erinnern", lambda: (self.db.save("teile", dict(erledigt=1), teil), self.main.geaendert()))
+        m.exec(self.cursor().pos())
+
+    def _nochmal(self, i):
+        d = DF.ReparaturDialog(self, self.db, self.fz)
+        d.vorlage(i)
         self.main.dialog(d)
 
-    def _service_weg(self, ids):
-        if fragen(self, "Service löschen", f"{len(ids)} Service-Eintrag/Einträge löschen?"):
-            pf = [r["id"] for r in self.db.all(f"SELECT id FROM dateien WHERE service_id IN ({','.join('?' * len(ids))})", ids)]
-            for i in pf:
-                self.db.datei_loeschen(i)
-            self.db.run(f"DELETE FROM service WHERE id IN ({','.join('?' * len(ids))})", ids)
+    def _repmenue(self, m, ids):
+        rep, bu = [i for i in ids if i > 0], [-i for i in ids if i < 0]
+        if len(ids) == 1:
+            m.addAction("Bearbeiten …", lambda: self._rep_auf(ids[0]))
+            if rep:
+                m.addAction("Nochmal gemacht (als Vorlage) …", lambda: self._nochmal(rep[0]))
+        else:
+            m.addAction("Zu einer Reparatur zusammenfassen …", lambda: self._zusammen(ids))
+        if rep:
+            u = QMenu("Art", m)
+            for k, (t, s, f) in REPARATURARTEN.items():
+                u.addAction(icons.icon(s, f, 16), t).triggered.connect(lambda _=0, k=k: self._setzen(rep, dict(art=k)))
+            m.addMenu(u)
+            u = QMenu("Status", m)
+            for k, t in DF.STATUS.items():
+                u.addAction(t).triggered.connect(lambda _=0, k=k: self._setzen(rep, dict(status=k)))
+            m.addMenu(u)
+            teile = [r["id"] for r in self.db.all(f"SELECT id FROM teile WHERE reparatur_id IN ({','.join('?' * len(rep))})", rep)]
+            if teile:
+                m.addAction("Wann wieder fällig …", lambda: self.main.dialog(DF.IntervallDialog(self, self.db, teile)))
+        if len(bu) == 1 and not rep:
+            m.addAction("In Reparatur umwandeln", lambda: self._umwandeln(bu[0]))
+        m.addSeparator()
+        m.addAction(icons.icon("papierkorb", "#dc2626", 16), "Löschen …", lambda: self._rep_weg(rep, bu))
+
+    def _setzen(self, ids, w):
+        with self.db.con:
+            for i in ids:
+                self.db._save("reparaturen", w, i)
+                if "art" in w:
+                    self.db.con.execute("UPDATE buchungen SET kategorie_id=? WHERE reparatur_id=?", (self.db.kategorie(DF.KATEGORIE[w["art"]]), i))
+        self.main.geaendert()
+
+    def _umwandeln(self, b):
+        try:
+            R.zusammenfassen(self.db, self.db.wert("SELECT text FROM buchungen WHERE id=?", (b,)), [b], [])
+        except ValueError as e:
+            self.main.statusBar().showMessage(str(e), 8000)
+        self.main.geaendert()
+
+    def _zusammen(self, ids):
+        d = DF.ZusammenfassenDialog(self, self.db, [-i for i in ids if i < 0], [i for i in ids if i > 0])
+        if self.main.dialog(d):
+            self.main.dialog(DF.ReparaturDialog(self, self.db, id_=d.id_))
+
+    def _rep_weg(self, rep, bu):
+        q = ",".join("?" * len(rep))
+        n = self.db.wert(f"SELECT COUNT(*) FROM buchungen WHERE reparatur_id IN ({q})", rep) + len(bu)
+        if fragen(self, "Löschen", f"{len(rep) + len(bu)} Eintrag/Einträge löschen?" + (f"\n\nDabei verschwinden auch {n} Zahlung(en) und alle angehängten Fotos und Belege." if n else "")):
+            if rep:
+                self.db.reparatur_loeschen(rep)
+            if bu:
+                self.db.buchung_loeschen(bu)
             self.main.geaendert()
+
+    def _mappe(self):
+        from .servicemappe import MappenDialog
+        MappenDialog(self, self.db, self.fz).exec()
 
     def _datei_neu(self):
         for f in QFileDialog.getOpenFileNames(self, "Unterlagen hinzufügen", "", DATEIFILTER)[0]:
@@ -340,22 +480,3 @@ class Fahrzeuge(Seite):
         if fragen(self, "Datei löschen", f"„{name.splitlines()[0]}“ endgültig löschen?"):
             self.db.datei_loeschen(i)
             self.main.geaendert()
-
-
-class IntervallDialog(D.Dlg):
-    def __init__(self, parent, db, ids):
-        super().__init__(parent, "Intervall festlegen", "wiederholen")
-        self.db, self.ids = db, ids
-        self.km, self.mo = D.ZahlFeld(None, "z. B. 15.000"), D.ZahlFeld(None, "z. B. 12")
-        self.form.addRow("Wieder nach km/Stunden", self.km)
-        self.form.addRow("Wieder nach Monaten", self.mo)
-        self.aussen.addWidget(label(f"Gilt für {len(ids)} Eintrag/Einträge. Leer lassen heißt: kein Intervall. Welche Abstände richtig sind, steht im Serviceheft.",
-                                    "hint", True))
-        self.fertig()
-
-    def speichern(self):
-        for i in self.ids:
-            self.db.save("service", dict(intervall_km=self.km.ganz() or None, intervall_monate=self.mo.ganz() or None), i)
-        return None
-
-

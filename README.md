@@ -2,29 +2,34 @@
 
 # Monetly
 
-Private Finanzen und Fahrzeugkosten an einem Ort. Für Windows, alles bleibt auf dem eigenen Computer.
+Private Finanzen und Fahrzeugkosten an einem Ort. Für Windows und Mac, alles bleibt auf dem eigenen Computer.
 
 ![Übersicht](docs/screenshots/uebersicht.png)
 
 ## Herunterladen
-**[Neueste Version](../../releases/latest)** → `Monetly-Setup.exe` (Windows 10/11, keine Administratorrechte nötig)
+**[Neueste Version](../../releases/latest)**
+- Windows 10/11: `Monetly-Setup.exe` (keine Administratorrechte nötig)
+- Mac mit Apple-Chip: `Monetly-Mac-AppleSilicon.dmg` · Mac mit Intel: `Monetly-Mac-Intel.dmg` ([Anleitung für den ersten Start](docs/MAC.txt))
 
 > Windows meldet beim ersten Mal eventuell „Unbekannter Herausgeber“: *Weitere Informationen → Trotzdem ausführen*.
 
 Neue Versionen lädt Monetly selbst von hier. Installiert wird erst nach einem Klick.
 
 ## Was es kann
-- **Geld:** Einnahmen, Ausgaben, Entwicklung des Gehalts, Fixkosten auf den Monat umgerechnet, Budgets, Sparziele
-- **Vermögen:** Konten, Aktien und ETFs mit aktuellem Kurs, andere Werte und Schulden
-- **Fahrzeuge:** Tankbuch mit Verbrauch, Reparaturen mit Fotos, Service nach km und Zeit, Kosten pro km, Unterlagen
+- **Geld:** Einnahmen, Ausgaben, Gehalt brutto und netto, Fixkosten in jedem Rhythmus, Mitzahler, Budgets, Jahresrückblick
+- **Vermögen:** Konten, Aktien und ETFs mit Kursverlauf und Vergleich, Sparraten und Sparziele, andere Werte und Schulden
+- **Fahrzeuge:** Tankbuch mit Verbrauch, Reparaturen mit Teilen und Fotos, Service nach km und Zeit, Wechselkennzeichen, Spritpreise mit eigenen Tankungen
+- **Weniger tippen:** Tankbelege und Tachofotos lesen (auf Wunsch mit KI, nur auf dem eigenen Computer), Kontoauszug importieren, Fotos vom Handy
 - **Anpassen:** eigene Symbole, Farben, Kategorien, Spalten und Menü, hell und dunkel
-- **Sicher:** automatische ZIP-Sicherung mit allem, Wiederherstellen, Import und Export über Excel
+- **Sicher:** automatische ZIP-Sicherung mit allem, Wiederherstellen, Import und Export über Excel, Service-Mappe als PDF
 
 | Fahrzeug | Vermögen |
 |---|---|
 | ![Fahrzeug](docs/screenshots/fahrzeug-uebersicht.png) | ![Vermögen](docs/screenshots/vermoegen.png) |
+| ![Reparaturen](docs/screenshots/fahrzeug-reparaturen.png) | ![Spritpreise](docs/screenshots/sprit.png) |
 
 Alle Zahlen in den Bildern sind erfunden. Kurse stammen von Yahoo Finance (ohne Gewähr), Umrechnungen von frankfurter.dev.
+Spritpreise: [Spritpreisverlauf (spritpreisverlauf.at)](https://spritpreisverlauf.at/spritpreis-report), Datenbasis E-Control, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/deed.de).
 
 ## Mitarbeiten
 Regeln für Menschen und KI-Assistenten: [AGENTS.md](AGENTS.md) · [Konzept](docs/KONZEPT.md) · [Aufgaben](docs/AUFGABEN.md)

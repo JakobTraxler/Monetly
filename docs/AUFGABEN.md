@@ -1,16 +1,16 @@
 # Aufgaben
 
-Wer etwas übernimmt, trägt sich unter „Wer“ ein und legt einen Zweig an. Gebaut wird erst, wenn der Punkt besprochen und freigegeben ist.
+Wer etwas übernimmt, trägt sich unter „Wer“ ein und legt einen Zweig an.
+Version 0.2 enthält alles, was bis 30.12.2026 besprochen war.
 
-| Was | Einzelheiten | Wer | Stand |
-|---|---|---|---|
-| Handy-Ordner | Cloud-Ordner wählen, neue Fotos zuordnen, danach aufräumen | – | besprochen |
-| Tankbelege mit KI lesen | läuft nur am eigenen PC, freiwillig; Datum, Liter, Preis, Betrag, Tankstelle; Tachofoto → km-Stand und Fahrzeug; nur Vorschläge | – | besprochen |
-| Spritpreise mitschreiben | E-Control liefert je Standort nur die 5 günstigsten der 10 nächsten; stündlich, nur Änderungen speichern; Nutzungsbedingungen vorher prüfen; Aufzeichnung evtl. am Heimserver | – | besprochen |
-| Kč-Belege | Betrag in Kronen eingeben, Tageskurs vorschlagen, beides merken | – | Idee |
-| Import der Finanz-Excel | Gehalt, Fixkosten, Sparraten; Aufbau der Tabelle noch offen | – | wartet auf Beispiel mit erfundenen Zahlen |
-| Kontoauszug importieren | Kartenzahlung und Tankbeleg als dieselbe Ausgabe erkennen | – | Idee |
-| Service-Mappe als PDF | alle Arbeiten mit Fotos, für den Verkauf | – | Idee |
-| Fahrzeuge vergleichen | Verbrauch und Kosten nebeneinander, AT/CZ-Vergleich | – | Idee |
-| Dividenden | als Einnahme mit Bezug zum Wertpapier | – | Idee |
-| Mac-Version | | – | Idee |
+## Offen
+| Was | Einzelheiten | Wer |
+|---|---|---|
+| Mac ausprobieren | bisher nur maschinell geprüft; ein echter Mac fehlt noch (Installation, Freigabe, Bedienung) | – |
+| Kontoauszug aus George prüfen | gebaut nach den üblichen Überschriften, noch nicht mit einem echten Export getestet. Fehlt eine Überschrift: `SPALTEN` in `app/bankimport.py` ergänzen | – |
+| Trade-Republic-Export prüfen | gebaut nach öffentlichen Beschreibungen des Formats, noch nicht mit einer echten Datei getestet | – |
+
+## Später
+| Was | Einzelheiten | Stand |
+|---|---|---|
+| Preise einzelner Tankstellen | die E-Control erlaubt anderen Programmen den Abruf nicht; nur mit einer freigegebenen Quelle | zurückgestellt |

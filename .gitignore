@@ -21,3 +21,4 @@ build/
 dist/
 *.spec
 bautest.txt
+.venv-mac/
