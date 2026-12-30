@@ -10,7 +10,7 @@ from . import dialoge_geld as DG
 from . import handy, icons
 from . import rechnen as R
 from . import theme as T
-from .core import ARTEN, MONATE, WERTARTEN, datum, euro, monate_dazu, zahl
+from .core import ARTEN, STRG, MONATE, WERTARTEN, datum, euro, monate_dazu, zahl
 from .linien import Linien
 from .widgets import (BLAU, DUNKEL, GRAU, GRUEN, ROT, Diagramm, Fortschritt, Kennzahl, Liste, OrdnenDialog, Seite, euro_kurz,
                       fragen, jahresdiagramm, karte, knopf, label, leeren, liste_aus, neu_knopf, rollflaeche, vorschau)
@@ -389,10 +389,10 @@ class FixListe(Liste):
     def __init__(self, seite, art):
         self.seite, self.main, self.db, self.art = seite, seite.main, seite.db, art
         zweit = {"ausgabe": ("kat", "Kategorie", 180), "sparen": ("kat", "Wohin", 210), "einnahme": ("kat", "Kategorie", 180)}[art]
-        sp = [("name", "Name", 220), zweit, ("betrag", "Betrag", 100), ("wie", "Wie oft", 125), ("monat", "Mein Teil pro Monat" if art == "ausgabe" else "Pro Monat", 150),
-              ("naechste", "Nächstes Mal", 115), ("konto", "Konto", 120)]
+        sp = [("name", "Name", 165), zweit, ("betrag", "Betrag", 90), ("wie", "Wie oft", 115), ("monat", "Mein Teil/Monat" if art == "ausgabe" else "Pro Monat", 125),
+              ("naechste", "Nächstes Mal", 112), ("konto", "Konto", 120)]
         if art == "ausgabe":
-            sp += [("mit", "Zahlt mit", 150), ("fz", "Fahrzeug", 110), ("preis", "Preisänderung", 200)]
+            sp += [("mit", "Zahlt mit", 105), ("fz", "Fahrzeug", 105), ("preis", "Preisänderung", 145)]
         sp += [("ende", "Endet", 100), ("notiz", "Notiz", 180)]
         super().__init__(seite.main.config, {"ausgabe": "fixkosten", "sparen": "sparraten", "einnahme": "einkommen_fix"}[art], sp, self._menue,
                          versteckt=("ende", "notiz") + (("konto",) if art == "ausgabe" else ()))
@@ -416,8 +416,8 @@ class FixListe(Liste):
             stand = "" if an else "  (pausiert)" if x["pause"] else "  (beendet)"
             out.append((x["id"], dict(
                 name=(x["name"] + stand, x["name"].lower(), None if an else GRAU), kat=(n, n.lower(), farb, sym or "tag"), betrag=(euro(x["betrag"]), x["betrag"]),
-                wie=(R.rhythmus_text(x["rhythmus"], x["einheit"]), -R.mal_im_jahr(x)), monat=(euro(pm), pm), konto=x["konto"], mit=x["mit"], fz=x["fz"] or x["gruppe"],
-                preis=(f"{euro(letzte[2], True)} seit {MONATE[int(letzte[0][5:7]) - 1]} {letzte[0][:4]}", letzte[2], ROT if letzte[2] > 0 else GRUEN) if letzte else ("", 0),
+                wie=(R.rhythmus_text(x["rhythmus"], x["einheit"]), f"{1000 - R.mal_im_jahr(x):010.4f}"), monat=(euro(pm), pm), konto=x["konto"], mit=x["mit"], fz=x["fz"] or x["gruppe"],
+                preis=(f"{euro(letzte[2], True)} seit {letzte[0][5:7]}/{letzte[0][:4]}", letzte[2], ROT if letzte[2] > 0 else GRUEN) if letzte else ("", 0),
                 ende=(datum(x["ende"], ""), x["ende"] or ""), notiz=x["notiz"],
                 naechste=((datum(x["naechste"]) if an else "") + (" ⟳" if x["auto"] and an else ""), x["naechste"], ROT if an and x["naechste"] <= heute else None))))
         self.fuellen(out)
@@ -533,7 +533,7 @@ class Einkommen(MitReitern):
                 continue
             diff = x["betrag"] - v if v is not None else None
             ab = 100 * (x["brutto"] - x["betrag"]) / x["brutto"] if x["brutto"] else None
-            out.append((x["id"], dict(datum=(datum(x["datum"]), x["datum"] or ""), text=x["text"] + ("  (Sonderzahlung)" if x["sonder"] else ""), betrag=(euro(x["betrag"]), x["betrag"], GRUEN),
+            out.append((x["id"], dict(datum=(datum(x["datum"]), x["datum"] or ""), text=x["text"] + ("  (Sonderzahlung)" if x["sonder"] and x["kat"] != "Sonderzahlung" else ""), betrag=(euro(x["betrag"]), x["betrag"], GRUEN),
                                       kat=(x["kat"] or "ohne Kategorie", (x["kat"] or "").lower(), x["farbe"], x["symbol"] or "geld"), notiz=x["notiz"],
                                       brutto=(euro(x["brutto"]) if x["brutto"] else "", x["brutto"] or 0), abzug=(f"{zahl(ab, 1)} %" if ab is not None else "", ab or 0),
                                       vor=(euro(diff, True) if diff else "", diff or 0, euro_text(diff or 0)))))
@@ -693,12 +693,12 @@ class Vermoegen(Seite):
         self.v.addWidget(f)
         self.l = Liste(main.config, "vermoegen", [("name", "Name", 230), ("art", "Art", 150), ("menge", "Stück", 90), ("kurs", "Kurs", 100), ("wert", "Wert", 115),
                                                   ("gewinn", "Gewinn/Verlust", 170), ("spar", "Sparrate", 130), ("stand", "Stand", 130), ("teil", "Anteil", 75), ("isin", "ISIN", 130),
-                                                  ("kuerzel", "Kürzel", 90), ("notiz", "Notiz", 160)], self.menue, versteckt=("isin", "kuerzel", "notiz"))
+                                                  ("kuerzel", "Kürzel", 90), ("notiz", "Notiz", 160)], self.menue, dehnen="name", versteckt=("isin", "kuerzel", "notiz"))
         self.l.sortiere("wert")
         self.l.geoeffnet.connect(self._auf)
         self.l.itemSelectionChanged.connect(lambda: self.l._baut or self._diagramm())
         self.v.addWidget(self.l, 1)
-        self.v.addWidget(label("Zeile anklicken hebt sie im Verlauf hervor, mit Strg vergleichst du mehrere. Kurse: Yahoo Finance (ohne Gewähr, teils verzögert), Währungen: frankfurter.dev.",
+        self.v.addWidget(label(f"Zeile anklicken hebt sie im Verlauf hervor, mit {STRG} vergleichst du mehrere. Kurse: Yahoo Finance (ohne Gewähr, teils verzögert), Währungen: frankfurter.dev.",
                                "hint", True))
         self.vl = None
 

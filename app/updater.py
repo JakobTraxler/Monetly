@@ -7,6 +7,7 @@ Das funktioniert nur, solange das Repository öffentlich ist.
 import hashlib
 import json
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -25,6 +26,23 @@ API = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES = f"https://github.com/{REPO}/releases"
 UA = f"Monetly/{VERSION} (Update-Pruefung)"
 SETUP = "Monetly-Setup.exe"
+DMG = {True: "Monetly-Mac-AppleSilicon.dmg", False: "Monetly-Mac-Intel.dmg"}
+
+
+def mac_ist_apple():
+    """Hat dieser Mac einen Apple-Chip? Auch dann True, wenn gerade die Intel-Version läuft (Rosetta)."""
+    if platform.machine().lower() in ("arm64", "aarch64"):
+        return True
+    try:
+        r = subprocess.run(["/usr/sbin/sysctl", "-n", "hw.optional.arm64"], capture_output=True, text=True, timeout=3)
+        return r.stdout.strip() == "1"
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def dateiname():
+    """Welche Datei aus dem Release zu diesem Computer gehört (None: keine)"""
+    return SETUP if sys.platform == "win32" else DMG[mac_ist_apple()] if sys.platform == "darwin" else None
 
 
 def vtuple(v):
@@ -43,15 +61,16 @@ def neueste(timeout=15):
         return auswerten(json.loads(r.read().decode("utf-8")))
 
 
-def auswerten(d):
-    a = next((x for x in d.get("assets", []) if x["name"] == SETUP), None)
+def auswerten(d, name=None):
+    name = name or dateiname()
+    a = next((x for x in d.get("assets", []) if x["name"] == name), None)
     sha = (a or {}).get("digest") or ""
     return dict(version=(d.get("tag_name") or "").lstrip("vV"), notes=d.get("body") or "", url=d.get("html_url") or RELEASES,
-                setup=dict(url=a["browser_download_url"], size=a["size"], sha=sha[7:] if sha.startswith("sha256:") else "") if a else None)
+                setup=dict(name=name, url=a["browser_download_url"], size=a["size"], sha=sha[7:] if sha.startswith("sha256:") else "") if a else None)
 
 
 def ziel(info):
-    return Path(tempfile.gettempdir()) / "Monetly-Update" / ".".join(map(str, vtuple(info["version"]))) / SETUP
+    return Path(tempfile.gettempdir()) / "Monetly-Update" / ".".join(map(str, vtuple(info["version"]))) / info["setup"]["name"]
 
 
 def geprueft(pfad, setup):
@@ -142,7 +161,7 @@ class Updater(QObject):
             info = neueste()
             if not is_newer(info["version"]):
                 return self._sicher("aktuell", info)
-            if not info["setup"] or sys.platform != "win32" or not getattr(sys, "frozen", False):
+            if not info["setup"] or not getattr(sys, "frozen", False):
                 return self._sicher("neu", info)
             self._sicher("laedt", info)
             pfad = laden(info, lambda p: self._sicher("prozent", p))
@@ -177,10 +196,12 @@ class Updater(QObject):
         QDesktopServices.openUrl(QUrl((self.info or {}).get("url") or RELEASES))
 
     def installieren(self):
-        """Startet den geladenen Installer; er schließt Monetly, installiert und startet es neu. True, wenn er läuft."""
+        """Windows: Installer starten, er schließt Monetly und startet es neu. Mac: das geladene Abbild öffnen. True, wenn es geklappt hat."""
         if self.stand != "bereit" or not geprueft(self.datei, self.info["setup"]):
             self._setzen("fehler", "Die geladene Datei fehlt oder ist beschädigt. Bitte nochmal suchen.")
             return False
+        if sys.platform == "darwin":
+            return subprocess.run(["/usr/bin/open", str(self.datei)], check=False).returncode == 0
         subprocess.Popen([str(self.datei), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"], close_fds=True,
                          creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
         return True

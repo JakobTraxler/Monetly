@@ -99,7 +99,8 @@ def test_update(tmp_path, monkeypatch):
     inhalt = b"x" * 1000
     d = dict(tag_name="v9.0.0", assets=[dict(name=updater.SETUP, size=1000, digest="sha256:" + hashlib.sha256(inhalt).hexdigest(),
                                              browser_download_url=f"https://github.com/{updater.REPO}/releases/download/v9.0.0/{updater.SETUP}")])
-    info = updater.auswerten(d)
+    info = updater.auswerten(d, updater.SETUP)
+    assert updater.auswerten(d, updater.DMG[True])["setup"] is None          # nie die Datei für ein anderes System
     p = tmp_path / "s.exe"
     p.write_bytes(inhalt)
     assert updater.geprueft(p, info["setup"])

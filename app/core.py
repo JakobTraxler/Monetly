@@ -22,6 +22,7 @@ MON_KURZ = ["Jän", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Ok
 
 ARTEN = {"ausgabe": "Ausgabe", "einnahme": "Einnahme", "sparen": "Sparen", "umbuchung": "Umbuchung"}
 EINHEITEN = {"tag": ("Tag", "Tage"), "woche": ("Woche", "Wochen"), "monat": ("Monat", "Monate"), "jahr": ("Jahr", "Jahre")}
+STRG = "Cmd" if sys.platform == "darwin" else "Strg"
 REPARATURARTEN = {"reparatur": ("Reparatur", "werkzeug", "#dc2626"), "service": ("Service", "tropfen", "#0f766e"),
                   "sonstiges": ("Sonstiges", "box", "#6b7280")}
 FAHRZEUGARTEN = [("Auto", "auto"), ("Bus / Transporter", "bus"), ("Motorrad", "motorrad"), ("Traktor", "traktor"),

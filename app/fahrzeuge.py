@@ -129,8 +129,8 @@ class Fahrzeuge(Seite):
         self.b_zus = knopf("Zusammenfassen …", lambda: self._zusammen(self.l_rep.auswahl()), "kopieren", tip="Mehrere markierte Einträge zu einer Reparatur machen")
         h.addWidget(self.b_zus)
         v.addLayout(h)
-        self.l_rep = Liste(c, "reparaturen", [("datum", "Datum", 105), ("name", "Bezeichnung", 240), ("art", "Art", 130), ("teile", "Teile und Arbeiten", 260), ("km", "km-Stand", 95),
-                                              ("betrag", "Gesamtpreis", 110), ("faellig", "Wieder fällig", 170), ("status", "Status", 100), ("belege", "Fotos/Belege", 100), ("notiz", "Notiz", 180)],
+        self.l_rep = Liste(c, "reparaturen", [("datum", "Datum", 105), ("name", "Bezeichnung", 215), ("art", "Art", 110), ("teile", "Teile und Arbeiten", 260), ("km", "km-Stand", 80),
+                                              ("betrag", "Gesamtpreis", 110), ("faellig", "Wieder fällig", 180), ("status", "Status", 100), ("belege", "Fotos", 60), ("notiz", "Notiz", 180)],
                            self._repmenue, dehnen="teile", versteckt=("status", "notiz"))
         self.l_rep.sortiere("datum")
         self.l_rep.geoeffnet.connect(self._rep_auf)
@@ -355,7 +355,7 @@ class Fahrzeuge(Seite):
             out.append((r["id"], r["art"], offen, r["datum"], r["summe"] or 0, dict(
                 name=r["name"] + (f"  ({DF.STATUS[r['status']]})" if offen else ""), art=(t, t.lower(), farb, sym), teile=r["teile"] if r["teile"] != r["name"] else "",
                 betrag=(euro(r["summe"]) + (f" ({r['n']} Zahlungen)" if r["n"] > 1 else "") if r["summe"] else "–", r["summe"] or 0), status=DF.STATUS[r["status"]],
-                faellig=(R.noch_text(fa), rang[fa["stufe"]], STUFE[fa["stufe"]][0]) if fa else ("", 9)), r))
+                faellig=(R.noch_text(fa).split(",")[0], rang[fa["stufe"]], STUFE[fa["stufe"]][0]) if fa else ("", 9)), r))
         for r in self.db.all("""SELECT b.*, k.name kat, k.symbol, k.farbe, CASE b.art WHEN 'einnahme' THEN -b.betrag ELSE b.betrag END summe,
                 (SELECT COUNT(*) FROM dateien WHERE buchung_id=b.id) belege FROM buchungen b LEFT JOIN kategorien k ON k.id=b.kategorie_id
                 WHERE b.fahrzeug_id=? AND b.reparatur_id IS NULL AND b.id NOT IN (SELECT buchung_id FROM tankungen)""", (fz,)):

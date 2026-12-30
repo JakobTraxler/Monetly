@@ -1,0 +1,13 @@
+Monetly am Mac installieren
+
+1. Monetly auf „Programme“ ziehen.
+2. Monetly in „Programme“ doppelklicken. Beim ersten Mal meldet der Mac, dass er die App nicht
+   überprüfen kann, weil sie nicht bei Apple registriert ist. Auf „Fertig“ klicken.
+3. Systemeinstellungen → Datenschutz & Sicherheit öffnen, ganz nach unten scrollen und bei
+   Monetly auf „Dennoch öffnen“ klicken. Mit dem Mac-Passwort bestätigen.
+
+Danach startet Monetly normal. Nach einem Update kann der Mac noch einmal danach fragen.
+
+Daten vom Windows-Computer mitnehmen: Dort in den Einstellungen „Jetzt sichern“, die ZIP auf den Mac
+kopieren und in Monetly unter Einstellungen → Daten & Sicherung → „Aus anderer ZIP“ einspielen.
+Bitte immer nur auf einem Computer eintragen: Es wird nichts automatisch abgeglichen.

@@ -6,10 +6,11 @@ from PySide6.QtWidgets import QComboBox, QHBoxLayout, QPushButton
 from . import dialoge as D
 from . import rechnen as R
 from . import sprit
+from . import theme as T
 from .core import datum, euro, zahl
 from .linien import Linien
 from .seiten import kennzahlen
-from .widgets import BLAU, DUNKEL, GRUEN, ROT, Liste, Seite, karte, knopf, label
+from .widgets import DUNKEL, GRAU, GRUEN, ROT, Liste, Seite, karte, knopf, label
 
 ANFANG = "2026-03-09"
 ZEIT = [("1 Monat", 31), ("3 Monate", 92), ("6 Monate", 183), ("1 Jahr", 366), ("Alles", 99999)]
@@ -50,7 +51,7 @@ class Spritpreise(Seite):
         self.l.sortiere("datum")
         self.l.geoeffnet.connect(lambda i: main.dialog(D.TankDialog(self, self.db, id_=i)))
         self.v.addWidget(self.l, 1)
-        q = label(f"Quelle: <a href='{sprit.QUELLE_LINK}'>{sprit.QUELLE}</a>. Mittelwert (Median) der erfassten Tankstellen, verfügbar ab {datum(ANFANG)} bis zum Vortag. "
+        q = label(f"Quelle: <a href='{sprit.QUELLE_LINK}' style='color:{T.accent()}'>{sprit.QUELLE}</a>. Mittelwert (Median) der erfassten Tankstellen, verfügbar ab {datum(ANFANG)} bis zum Vortag. "
                   "Tankungen im Ausland werden ohne Vergleich gezeigt.", "hint", True)
         q.setOpenExternalLinks(True)
         self.v.addWidget(q)
@@ -92,7 +93,7 @@ class Spritpreise(Seite):
             if t["unterschied"] is not None:
                 x += f"\n{zahl(abs(t['unterschied']) / 10, 1)} Cent {'unter' if t['unterschied'] < 0 else 'über'} dem Durchschnitt"
             return x.replace("\n\n", "\n")
-        self.d.setzen([dict(key="m", name=f"{self.sorte.currentText()}, Durchschnitt {ge}", farbe=BLAU, punkte=[(z["datum"], z["median"] / 1000) for z in zeige], breit=True)], lambda v: zahl(v, 2),
+        self.d.setzen([dict(key="m", name=f"{self.sorte.currentText()}, Durchschnitt {ge}", farbe=GRAU, punkte=[(z["datum"], z["median"] / 1000) for z in zeige], breit=True)], lambda v: zahl(v, 2),
                       [dict(id=t["id"], datum=t["datum"], wert=t["preis"] / 1000, farbe="#9ca3af" if (t["land"] or "AT") != "AT" else t["farbe"] or "#d97706", text=info(t)) for t in sicht],
                       leer="Noch keine Preise geladen. „Aktualisieren“ holt sie aus dem Internet.")
         if alle:

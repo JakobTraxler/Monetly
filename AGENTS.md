@@ -1,6 +1,6 @@
 # Regeln für KI-Assistenten in diesem Repository
 
-Monetly ist eine private Finanz-App für Windows: Einnahmen, Ausgaben, Fixkosten, Vermögen, Sparen und Fahrzeuge.
+Monetly ist eine private Finanz-App für Windows und Mac: Einnahmen, Ausgaben, Fixkosten, Vermögen, Sparen und Fahrzeuge.
 Jakob und ein Kollege arbeiten daran, jeder mit seiner eigenen KI. **Die KIs kennen die Chats der anderen nicht. Was alle
 wissen müssen, steht hier oder in `docs/`.**
 
@@ -33,7 +33,7 @@ Vor dem ersten Schritt lesen: diese Datei, [docs/KONZEPT.md](docs/KONZEPT.md) (w
 - **Vorschlagen statt ausfüllen:** Nichts wird ungefragt eingetragen. Vorschläge sind mit einem Klick erreichbar. Das gilt auch für KI-Erkennung.
 - **Möglichst frei:** keine Pflichtfelder ohne Grund, alles nachträglich änderbar. Bei Auffälligkeiten hinweisen, nicht sperren.
 - Fehlt etwas (Datum, Kurs, km-Stand), wird das gezeigt und nicht geschätzt. Lieber „–“ als eine falsche Zahl.
-- Alles läuft lokal. Ins Internet gehen nur Update-Prüfung und Kurse, nie persönliche Daten. Jede neue Verbindung vorher absprechen.
+- Alles läuft lokal. Ins Internet gehen nur Update-Prüfung (GitHub), Kurse (Yahoo Finance, frankfurter.dev) und Spritpreise (spritpreisverlauf.at), nie persönliche Daten. Jede neue Verbindung vorher absprechen.
 - Kein Bezug zu Quittly (Jakobs Buchhaltung). Nur Aussehen und Sicherung sind ihr nachempfunden, es gibt keinen Datenaustausch.
 
 ## 5. Bedienung und Aussehen
@@ -51,16 +51,19 @@ Vor dem ersten Schritt lesen: diese Datei, [docs/KONZEPT.md](docs/KONZEPT.md) (w
 | `app/core.py` | Version, Einstellungen, Datenbank samt Struktur, Geld- und Datumsformat |
 | `app/rechnen.py` | **alle** Berechnungen, ohne Oberfläche |
 | `app/widgets.py` | Bausteine: Seite, Karte, Liste mit wählbaren Spalten, Diagramm, Felder, Symbolauswahl |
-| `app/dialoge.py` | Eingabefenster (Grundlage: `Dlg`, `speichern()` gibt Fehlertext oder `None` zurück) |
-| `app/seiten.py`, `app/fahrzeuge.py`, `app/einstellungen.py` | die Bereiche |
+| `app/linien.py` | Liniendiagramm mit Zeitachse, Hervorheben und anklickbaren Punkten |
+| `app/dialoge.py`, `app/dialoge_geld.py`, `app/dialoge_fahrzeug.py` | Eingabefenster (Grundlage: `Dlg`, `speichern()` gibt Fehlertext oder `None` zurück) |
+| `app/seiten.py`, `app/fahrzeuge.py`, `app/spritseite.py`, `app/einstellungen.py` | die Bereiche |
+| `app/rueckblick.py`, `app/handy.py` | Jahresrückblick mit PDF, Fotos aus dem Cloud-Ordner |
 | `app/main_window.py` | Fenster, Menü, Aktionen, Start |
-| `app/backup.py`, `app/updater.py`, `app/kurse.py`, `app/excelimport.py`, `app/export.py` | Sicherung, Updates, Kurse, Import, Export |
+| `app/backup.py`, `app/updater.py`, `app/kurse.py`, `app/sprit.py`, `app/excelimport.py`, `app/finanzimport.py`, `app/export.py` | Sicherung, Updates, Kurse, Spritpreise, Import (Auto, Finanzen), Export |
 | `app/theme.py`, `app/stil.py`, `app/icons.py` | Farben, Stylesheet, Symbole |
-| `app/bautest.py` | Prüfung des fertigen Windows-Programms |
+| `app/bautest.py`, `build_mac.sh` | Prüfung des fertigen Programms, Bau der Mac-App |
 
-- Python ab 3.11, PySide6 (nur Essentials) und openpyxl. Neue Pakete nur nach Absprache.
+- Python ab 3.11, PySide6 (nur Essentials), openpyxl und pi-heif (iPhone-Fotos). Neue Pakete nur nach Absprache.
 - **Geld in Cent, Liter in Millilitern, Literpreis in Zehntel-Cent**, immer als `int`. Nie mit `float` summieren. Datum als `JJJJ-MM-TT` oder `NULL`.
 - Rechnen gehört nach `rechnen.py`, nicht in die Oberfläche.
+- Wie Bestände, Verlauf, Mitzahler und gemeinsame Kosten gerechnet werden, steht in docs/KONZEPT.md.
 - Datenbank: Neue Schritte nur **hinten** an `MIGRATIONEN` anhängen, veröffentlichte nie ändern. Bestehende Daten müssen erhalten bleiben.
 - Mehrere Schreibschritte zusammen: `with db.con:` und darin `db._save(…)`. Einzeln: `db.save(…)`. SQL-Werte immer mit `?`.
 - Nach jeder Änderung an Daten `main.geaendert()` aufrufen (`main.dialog()` macht das selbst).
@@ -81,5 +84,6 @@ start.bat                             # Monetly aus dem Quellcode, mit eigenem T
 
 ## 8. Veröffentlichen (nur nach Freigabe)
 1. `VERSION` in `app/core.py` erhöhen, oben in `app/changelog.py` einen Eintrag mit derselben Nummer schreiben (für Benutzer verständlich).
-2. Nach dem Zusammenführen baut GitHub den Installer, testet ihn und legt das Release an.
-3. Die `AppId` in `installer.iss` und den Dateinamen `Monetly-Setup.exe` nie ändern, sonst funktionieren Updates nicht mehr.
+2. Nach dem Zusammenführen baut und testet GitHub Windows und Mac und legt das Release an.
+   Testversion ohne Veröffentlichen: Actions → „Run workflow“ → Zweig wählen → Ergebnis unter „Artifacts“.
+3. Die `AppId` in `installer.iss` und den Dateinamen `Monetly-Setup.exe`, `Monetly-Mac-AppleSilicon.dmg` und `Monetly-Mac-Intel.dmg` nie ändern, sonst funktionieren Updates nicht mehr.

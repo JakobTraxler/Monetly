@@ -26,6 +26,10 @@ def label(text="", name=None, umbruch=False, farbe=None):
     if name:
         w.setObjectName(name)
     w.setWordWrap(umbruch)
+    if umbruch:                                 # sonst bleibt der Text in Formularen schmal und wird abgeschnitten
+        r = w.sizePolicy()
+        r.setHorizontalPolicy(r.Policy.Expanding)
+        w.setSizePolicy(r)
     if farbe:
         w.setStyleSheet(f"color:{T.c(farbe)}")
     return w

@@ -10,7 +10,8 @@ def lauf(ausgabe):
     try:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             os.environ["MONETLY_HOME"] = tmp
-            from . import kurse, updater
+            __import__("pi_heif")               # muss im Paket enthalten sein (iPhone-Fotos)
+            from . import kurse, rueckblick, sprit, updater
             from .backup import BackupManager
             from .core import VERSION, Config, Database
             from .export import excel
@@ -29,8 +30,11 @@ def lauf(ausgabe):
                 app.processEvents()
             zeilen.append(f"Monetly {VERSION}: {len(w.seiten)} Seiten in Ordnung")
             excel(db, Path(tmp) / "x.xlsx")
+            rueckblick.pdf(db, 2026, Path(tmp) / "r.pdf", "#157D83")
+            assert (Path(tmp) / "r.pdf").stat().st_size > 1000
             zeilen.append(w.backup.run()[1])
-            for name, fn in (("Kurssuche", lambda: kurse.suchen("voestalpine")[:3]), ("Kurs VOE.VI", lambda: kurse.kurs("VOE.VI")),
+            for name, fn in (("Kurssuche", lambda: kurse.suchen("voestalpine")[:3]), ("Suche mit ISIN", lambda: kurse.suchen("IE00B4L5Y983")[:3]), ("Alte Kurse", lambda: [f(kurse.historie(s, "2026-06-01")) for s in ("VOE.VI", "AAPL") for f in (len, lambda x: x[:1])]),
+                             ("Spritpreise", lambda: (len(sprit.laden()), sprit.laden()[-1])), ("Kurs VOE.VI", lambda: kurse.kurs("VOE.VI")),
                              ("Umrechnung USD", lambda: kurse.in_euro("USD")), ("Update-Prüfung", lambda: updater.neueste()["version"])):
                 try:
                     zeilen.append(f"{name}: {fn()}")

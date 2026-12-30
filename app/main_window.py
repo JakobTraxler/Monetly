@@ -4,7 +4,7 @@ import traceback
 from datetime import date, datetime, timedelta
 
 from PySide6.QtCore import QEvent, QLocale, QObject, QSize, Qt, QTimer, QTranslator
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMenu,
                                QMessageBox, QStackedWidget, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget)
 
@@ -15,7 +15,7 @@ from . import handy, icons, kurse, sprit, stil
 from . import rechnen as R
 from . import theme as T
 from .backup import BackupManager
-from .core import APP_TITLE, ASSETS, VERSION, Config, Database
+from .core import APP_TITLE, ASSETS, STRG, VERSION, Config, Database
 from .einstellungen import Einstellungen
 from .fahrzeuge import Fahrzeuge
 from .seiten import Buchungen, Dokumente, Einkommen, Fixkosten, Sparen, Uebersicht, Vermoegen
@@ -115,7 +115,7 @@ class MainWindow(QMainWindow):
         self.b_update = knopf("", self._update_klick, "import", "primary")
         self.b_update.hide()
         sl.addWidget(self.b_update)
-        for t, s, fn, tip in (("  Suchen", "suche", self.suchen, "Überall suchen (Strg+K)"), ("  Importieren …", "import", self.importieren, "Auto-Kosten- oder Finanz-Excel übernehmen"),
+        for t, s, fn, tip in (("  Suchen", "suche", self.suchen, f"Überall suchen ({STRG}+K)"), ("  Importieren …", "import", self.importieren, "Auto-Kosten- oder Finanz-Excel übernehmen"),
                               ("  Exportieren …", "export", self.exportieren, "Alle Daten als Excel-Datei")):
             sl.addWidget(knopf(t, fn, s, tip=tip))
         v = QLabel(f"Version {VERSION}")
@@ -153,6 +153,8 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(w)
         self.setWindowTitle(APP_TITLE)
         self.setWindowIcon(T.app_icon())
+        if sys.platform == "darwin":            # Dock: mit Rand nach Apple-Raster, sonst wirkt das Symbol zu groß
+            QApplication.instance().setWindowIcon(QIcon(T.app_pixmap(1024, 0.098)))
         self.nav.setCurrentRow(self.zeilen[jetzt])
         self._sicher_tip()
         self._update_knopf()
@@ -473,8 +475,10 @@ class MainWindow(QMainWindow):
         self.update_installieren() if self.updater.stand == "bereit" else self.updater.seite_oeffnen()
 
     def update_installieren(self):
-        if not fragen(self, "Update installieren", f"Monetly sichert deine Daten, schließt sich, installiert Version {self.updater.info['version']} und "
-                      "startet danach neu.", "Jetzt installieren"):
+        v = self.updater.info["version"]
+        if not fragen(self, "Update installieren", (f"Monetly sichert deine Daten, beendet sich und öffnet ein Fenster mit Version {v}.\n\nZiehe darin Monetly auf „Programme“ und "
+                                                    "wähle „Ersetzen“. Danach startest du Monetly wie gewohnt." if sys.platform == "darwin" else
+                                                    f"Monetly sichert deine Daten, schließt sich, installiert Version {v} und startet danach neu."), "Jetzt installieren"):
             return
         if not self._sichern_still():
             QMessageBox.warning(self, "Update", "Die Sicherung vor dem Update hat nicht geklappt. Es wurde nichts installiert.")
@@ -497,7 +501,7 @@ class MainWindow(QMainWindow):
 
     def _sicher_tip(self):
         t = self.backup.last_backup_time()
-        self.b_sich.setToolTip(f"Jetzt sichern (Strg+S)\nLetzte Sicherung: {t.replace('T', ' ')[:16] if t else 'noch keine'}\n\n"
+        self.b_sich.setToolTip(f"Jetzt sichern ({STRG}+S)\nLetzte Sicherung: {t.replace('T', ' ')[:16] if t else 'noch keine'}\n\n"
                                "Eingaben werden immer sofort gespeichert. Das hier erstellt die ZIP mit allem.")
 
     def jetzt_sichern(self):

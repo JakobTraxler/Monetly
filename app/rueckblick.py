@@ -2,7 +2,7 @@
 import html
 from datetime import date
 
-from PySide6.QtCore import QMarginsF
+from PySide6.QtCore import QMarginsF, Qt
 from PySide6.QtGui import QPageLayout, QPageSize, QPdfWriter, QTextDocument
 from PySide6.QtWidgets import QComboBox, QFileDialog, QHBoxLayout, QMessageBox, QTextBrowser
 
@@ -56,6 +56,7 @@ class RueckblickDialog(Dlg):
         self.kopf.addWidget(self.j)
         self.b = QTextBrowser()
         self.b.setMinimumHeight(560)
+        self.b.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.aussen.addWidget(self.b, 1)
         h = QHBoxLayout()
         h.addWidget(knopf("Als PDF speichern …", self._pdf, "export"))

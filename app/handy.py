@@ -123,7 +123,7 @@ def ordner_waehlen(parent, main, pfad=None):
 
 class HandyDialog(Dlg):
     def __init__(self, main):
-        super().__init__(main, "Fotos vom Handy", "bild", breite=860)
+        super().__init__(main, "Fotos vom Handy", "bild", breite=980)
         self.main, self.db = main, main.db
         self.info = label("", umbruch=True)
         self.aussen.addWidget(self.info)
@@ -190,6 +190,7 @@ class HandyDialog(Dlg):
 
     def _knoepfe(self):
         for b in self.b:
+            b.setVisible(ordner(self.main.config) is not None)
             b.setEnabled(bool(self.l.selectedItems()))
 
     def dateien(self):
