@@ -6,9 +6,10 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLineEdit, QLi
                                QTableWidgetItem, QWidget)
 
 from . import rechnen as R
-from .core import MONATE, WERTARTEN, datum, euro, zahl
+from .core import MONATE, WERTARTEN, cent_lesen, datum, euro, zahl
 from .dialoge import ART_SYMBOL, fahrzeugwahl, notizfeld, stueck_text, text, zuordnung
-from .widgets import (DatumFeld, Dlg, GeldFeld, MitzahlerFeld, RhythmusFeld, SymbolFeld, ZahlFeld, auswahl, icons, knopf, label, liste_aus)
+from .tabelle import Tabelle
+from .widgets import (DatumFeld, Dlg, GeldFeld, MitzahlerFeld, RhythmusFeld, SymbolFeld, ZahlFeld, auswahl, fragen, icons, knopf, label, liste_aus)
 
 
 class FixDialog(Dlg):
@@ -553,6 +554,88 @@ class ZahlungDialog(Dlg):
         if not self.betrag.cent():
             return "Bitte einen Betrag eingeben."
         self.db.save("zahlungen", dict(person_id=self.p["id"], betrag=self.betrag.cent(), datum=self.d.iso(), konto_id=self.konto.currentData(), notiz=text(self.notiz)))
+        return None
+
+
+class GehaltDialog(Dlg):
+    """Gehälter als Tabelle wie in Excel: Datum, Brutto, Netto, Notiz. Abgaben rechnet Monetly selbst."""
+    SPALTEN = [("Datum", 105), ("Brutto", 100), ("Netto", 100), ("Abgaben", 100), ("in %", 70), ("Notiz", 0), ("Sonderzahlung", 115)]
+
+    def __init__(self, parent, db):
+        super().__init__(parent, "Gehaltsliste", "gehalt", "#16a34a", breite=820)
+        self.db = db
+        self.alt = db.all("""SELECT b.* FROM buchungen b JOIN kategorien k ON k.id=b.kategorie_id WHERE b.art='einnahme' AND b.datum IS NOT NULL
+            AND k.name IN ('Gehalt','Sonderzahlung','Zivildienst / Bundesheer') ORDER BY b.datum, b.id""")
+        self.aussen.addWidget(label("Eine Zeile pro Gehalt. Mit Tab und Enter springst du weiter, aus Excel kannst du ganze Blöcke mit Datum, Brutto, Netto, Abgaben, Prozent und Notiz "
+                                    "einfügen. Bei Urlaubsgeld, Weihnachtsgeld oder Bonus ein x unter „Sonderzahlung“, dann zählt es nicht als normaler Monat.", "hint", True))
+        self.t = Tabelle(self.SPALTEN, [[datum(b["datum"]), euro(b["brutto"]) if b["brutto"] else "", euro(b["betrag"]), "", "", b["notiz"], "x" if b["sonder"] else ""] for b in self.alt],
+                         430, fest=(3, 4))
+        for r, b in enumerate(self.alt):        # die Zeile merkt sich ihre Buchung, auch wenn darüber etwas eingefügt oder gelöscht wird
+            self.t.item(r, 0).setData(Qt.UserRole, b["id"])
+        self.aussen.addWidget(self.t, 1)
+        self.summe = label("", "hint", True)
+        self.aussen.addWidget(self.summe)
+        self.t.itemChanged.connect(self._rechnen)
+        self.fertig()
+        self._rechnen()
+        self.t.setCurrentCell(self.t.rowCount() - 1, 0)
+        self.t.scrollToBottom()
+        self.t.setFocus()
+
+    def _rechnen(self, *_):
+        if self.t._baut:
+            return
+        self.t._baut = True
+        b = self.t.blockSignals(True)
+        n = 0
+        for r in range(self.t.rowCount()):
+            z = self.t.zeile(r)
+            br, ne = cent_lesen(z[1]), cent_lesen(z[2])
+            n += bool(ne)
+            gut = br and ne is not None
+            self.t.item(r, 3).setText(euro(br - ne) if gut else "")
+            self.t.item(r, 4).setText(f"{zahl(100 * (br - ne) / br, 1)} %" if gut else "")
+        self.t.blockSignals(b)
+        self.t._baut = False
+        self.t.viewport().update()
+        self.summe.setText(f"{n} Gehälter. Netto höher als Brutto wird nicht gesperrt, bitte prüfen, wenn die Abgaben ein Minus haben." if any(
+            self.t.item(r, 3).text().startswith(("-", "−")) for r in range(self.t.rowCount())) else f"{n} Gehälter")
+
+    def speichern(self):
+        from .excelimport import _datum
+        neu, da = [], set()
+        for r in range(self.t.rowCount()):
+            d, br, ne, _a, _p, notiz, so = self.t.zeile(r)
+            if not any((d, br, ne, notiz, so)):
+                continue
+            i = self.t.item(r, 0).data(Qt.UserRole)
+            if not _datum(d):
+                return f"Zeile {r + 1}: „{d}“ ist kein Datum. Bitte so schreiben: 31.01.2027" if d else f"Zeile {r + 1}: Das Datum fehlt."
+            if not cent_lesen(ne) or cent_lesen(ne) < 0:
+                return f"Zeile {r + 1}: Der Nettobetrag fehlt oder ist keine Zahl."
+            if br and (cent_lesen(br) is None or cent_lesen(br) < 0):
+                return f"Zeile {r + 1}: „{br}“ ist keine Zahl."
+            if i:
+                da.add(i)
+            neu.append((i, dict(datum=_datum(d), brutto=cent_lesen(br) or None, betrag=cent_lesen(ne), notiz=notiz or None, sonder=int(bool(so) and so.lower() not in ("nein", "0", "-")))))
+        weg = [b["id"] for b in self.alt if b["id"] not in da]
+        if weg and not fragen(self, "Gehaltsliste", f"{len(weg)} Gehaltseintrag/-einträge wirklich löschen?"):
+            return "Es wurde noch nichts gespeichert."
+        alt = {b["id"]: b for b in self.alt}
+        konto = next((b["konto_id"] for b in reversed(self.alt) if b["konto_id"]), None)
+        with self.db.con:
+            kat = self.db.kategorie("Gehalt", "einnahme")
+            for i, w in neu:
+                if i and all(alt[i][k] == v for k, v in w.items()):
+                    continue
+                if i:
+                    if alt[i]["anteil"] is not None and alt[i]["betrag"] != w["betrag"]:
+                        w["anteil"] = None
+                    self.db._save("buchungen", w, i)
+                else:
+                    self.db._save("buchungen", dict(w, art="einnahme", text="Gehalt", kategorie_id=kat, konto_id=konto))
+        if weg:
+            self.db.buchung_loeschen(weg)
         return None
 
 

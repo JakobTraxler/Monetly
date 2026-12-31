@@ -144,6 +144,16 @@ def lauf(ausgabe):
             excel(db, Path(tmp) / "x.xlsx")
             rueckblick.pdf(db, 2026, Path(tmp) / "r.pdf", "#157D83")
             assert (Path(tmp) / "r.pdf").stat().st_size > 1000
+            from .ansicht import Ansicht
+            a = Ansicht()
+            a.zeigen(Path(tmp) / "r.pdf")
+            zeilen.append(f"PDF-Vorschau: {a.doc.pageCount()} Seite(n)")
+            assert a.s.currentWidget() is a.pdf and a.doc.pageCount()
+            a.leeren()
+            from . import umzug
+            n = umzug.kopieren(db, Path(tmp) / "Zweiter Ordner")
+            umzug.umstellen(db, c, Path(tmp) / "Zweiter Ordner")
+            zeilen.append(f"Datenordner gewechselt: {n} Dateien, {db.wert('SELECT COUNT(*) FROM fahrzeuge')} Fahrzeug")
             zeilen.append(w.backup.run()[1])
             zeilen += belege_pruefen(tmp)
             for name, fn in (("Tageskurs CZK", lambda: kurse.tageskurs("CZK", "2026-12-06")), ("Kurssuche", lambda: kurse.suchen("voestalpine")[:3]), ("Suche mit ISIN", lambda: kurse.suchen("IE00B4L5Y983")[:3]), ("Alte Kurse", lambda: [f(kurse.historie(s, "2026-06-01")) for s in ("VOE.VI", "AAPL") for f in (len, lambda x: x[:1])]),

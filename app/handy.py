@@ -9,8 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import QAbstractItemView, QFileDialog, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox
 
 from . import dialoge as D
@@ -147,7 +146,7 @@ class HandyDialog(Dlg):
         self.l.setMovement(QListWidget.Static)
         self.l.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.l.setMinimumHeight(340)
-        self.l.itemDoubleClicked.connect(lambda it: QDesktopServices.openUrl(QUrl.fromLocalFile(it.data(Qt.UserRole))))
+        self.l.itemDoubleClicked.connect(self._ansehen)
         self.l.itemSelectionChanged.connect(self._knoepfe)
         self.aussen.addWidget(self.l, 1)
         h = QHBoxLayout()
@@ -197,6 +196,11 @@ class HandyDialog(Dlg):
             return
         if ordner_waehlen(self, self.main, p):
             self.fuellen()
+
+    def _ansehen(self, it):
+        from .ansicht import AnsichtDialog
+        alle = [self.l.item(i) for i in range(self.l.count()) if self.l.item(i).data(Qt.UserRole)]
+        AnsichtDialog(self, [(Path(x.data(Qt.UserRole)).name, x.data(Qt.UserRole)) for x in alle], alle.index(it)).exec()
 
     def _knoepfe(self):
         for b in self.b:

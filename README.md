@@ -16,12 +16,15 @@ Private Finanzen und Fahrzeugkosten an einem Ort. Für Windows und Mac, alles bl
 Neue Versionen lädt Monetly selbst von hier. Installiert wird erst nach einem Klick.
 
 ## Was es kann
+- **Monatsplan:** was hereinkommt, wohin es geht und was übrig bleibt, mit „Was wäre, wenn?“
 - **Geld:** Einnahmen, Ausgaben, Gehalt brutto und netto, Fixkosten in jedem Rhythmus, Mitzahler, Budgets, Jahresrückblick
 - **Vermögen:** Konten, Aktien und ETFs mit Kursverlauf und Vergleich, Sparraten und Sparziele, andere Werte und Schulden
 - **Fahrzeuge:** Tankbuch mit Verbrauch, Reparaturen mit Teilen und Fotos, Service nach km und Zeit, Wechselkennzeichen, Spritpreise mit eigenen Tankungen
 - **Weniger tippen:** Tankbelege und Tachofotos lesen (auf Wunsch mit KI, nur auf dem eigenen Computer), Kontoauszug importieren, Fotos vom Handy
-- **Anpassen:** eigene Symbole, Farben, Kategorien, Spalten und Menü, hell und dunkel
+- **Anpassen:** eigene Symbole, Farben, Kategorien und Spalten, Seitenleiste nur mit dem, was du brauchst, hell und dunkel
 - **Sicher:** automatische ZIP-Sicherung mit allem, Wiederherstellen, Import und Export über Excel, Service-Mappe als PDF
+
+![Monatsplan](docs/screenshots/plan.png)
 
 | Fahrzeug | Vermögen |
 |---|---|

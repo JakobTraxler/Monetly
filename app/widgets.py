@@ -4,8 +4,8 @@ import uuid
 from datetime import date
 from pathlib import Path
 
-from PySide6.QtCore import QDate, QPointF, QRectF, QSize, Qt, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtCore import QDate, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QColorDialog, QComboBox, QDateEdit, QDialog, QDialogButtonBox,
                                QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QScrollArea, QSpinBox, QTableWidget,
@@ -977,7 +977,11 @@ class DateienFeld(QFrame):
         h = QHBoxLayout()
         h.addWidget(label("Fotos und Belege hierher ziehen oder", "hint"))
         h.addWidget(knopf("Datei wählen …", self.waehlen, "clip"))
+        self.b_an = knopf("Ansehen", lambda: self._oeffnen((self.l.currentItem() or self.l.item(0)).data(Qt.UserRole)), "anzeigen")
         self.b_weg = knopf("Entfernen", self._entfernen)
+        for b in (self.b_an, self.b_weg):
+            b.setAutoDefault(False)
+        h.addWidget(self.b_an)
         h.addWidget(self.b_weg)
         h.addStretch()
         v.addLayout(h)
@@ -994,6 +998,7 @@ class DateienFeld(QFrame):
         self.l.setVisible(self.l.count() > 0)
         self.l.setFixedHeight(min(130, 14 + 46 * max(self.l.count(), 1)))
         self.b_weg.setVisible(self.l.count() > 0)
+        self.b_an.setVisible(self.l.count() > 0)
 
     def _dazu(self, name, pfad, daten):
         it = QListWidgetItem(vorschau(pfad), name)
@@ -1017,7 +1022,9 @@ class DateienFeld(QFrame):
         self._fuellen()
 
     def _oeffnen(self, d):
-        QDesktopServices.openUrl(QUrl.fromLocalFile(d[2]))
+        from .ansicht import AnsichtDialog
+        alle = [self.l.item(i) for i in range(self.l.count())]
+        AnsichtDialog(self, [(it.text(), it.data(Qt.UserRole)[2]) for it in alle], next(i for i, it in enumerate(alle) if it.data(Qt.UserRole)[2] == d[2])).exec()
 
     def uebernehmen(self, id_):
         from .core import Config

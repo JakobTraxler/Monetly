@@ -50,6 +50,11 @@ def excel(db, pfad):
                          "ja" if r["voll"] else "nein", r["betreiber"], r["ort"], r["land"], r["notiz"]])
     blatt("Tanken", ["Fahrzeug", "Datum", "km-Stand", "km gefahren", "Liter", "Preis/l", "Betrag", "l/100km", "Voll", "Betreiber", "Ort", "Land", "Notiz"], tank,
           [None, d, "#,##0", "#,##0", "0.00", "0.000", e, "0.00", None, None, None, None, None])
+    fz = [[f["name"], f["art"], f["kennzeichen"], f["fin"], f["lack"], f["baujahr"], f["motor"], tag(f["kauf_datum"]), (R.kaufpreis(db, f["id"])[0] or 0) / 100 or None, f["kauf_km"],
+           (R.fahrzeug_wert(db, f["id"]) or (0,))[0] / 100 or None, tag(f["verkauf_datum"]), f["verkauf_preis"] / 100 if f["verkauf_preis"] is not None else None, f["notiz"]]
+          for f in db.all("SELECT * FROM fahrzeuge ORDER BY name")]
+    blatt("Fahrzeuge", ["Name", "Art", "Kennzeichen", "FIN", "Farbe", "Baujahr", "Motor", "Gekauft am", "Kaufpreis", "km beim Kauf", "Geschätzter Wert", "Verkauft am", "Verkaufspreis", "Notiz"], fz,
+          [None, None, None, None, None, None, None, d, e, "#,##0", e, d, e, None])
     rep = []
     for r in db.all("""SELECT r.*, f.name fz, (SELECT SUM(betrag) FROM buchungen WHERE reparatur_id=r.id) summe FROM reparaturen r JOIN fahrzeuge f ON f.id=r.fahrzeug_id
                        ORDER BY f.name, r.datum, r.id"""):

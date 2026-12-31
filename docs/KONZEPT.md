@@ -32,10 +32,25 @@ Bereich darin, weil Sprit, Versicherung und Reparaturen ohnehin zu den Ausgaben 
 - **Belege:** Regeln auf dem erkannten Text zuerst; sicher ist nur, was Liter × Preis = Betrag erfüllt. Die KI wird erst danach gefragt und genauso nachgerechnet.
 - **Reparaturen:** `reparaturen` mit `teile`; Geld steht nur in Buchungen mit `reparatur_id` (eine oder mehrere Zahlungen).
 
+### Monatsplan
+Ein Durchschnittsmonat aus laufendem Einkommen, Fixkosten (eigener Anteil), Budgets und Sparraten. Ein Budget zählt nur, soweit es über die Fixkosten derselben
+Kategorie hinausgeht. Gibt es kein laufendes Gehalt, zählt das letzte ohne Sonderzahlung. „Was wäre, wenn?“ wird nie gespeichert. Die Hinweise nennen nur
+Tatsachen aus den eigenen Zahlen, keine Ratschläge.
+
+### Wert eines Fahrzeugs
+Kaufpreis ist der eingetragene Betrag, sonst die Buchungen der Kategorie „Fahrzeug: Kauf“ (nie beides). Der heutige Wert wird von Hand eingetragen, als Hilfe gibt
+es den mittleren Preis (Median) aus Vergleichsinseraten. Automatisch geholt wird nichts. Wertverlust pro Jahr erst ab 90 Tagen, pro km erst ab 500 km.
+
+### Datenordner
+Beim Wechseln wird gesichert, kopiert, nachgezählt und erst dann umgestellt. Der alte Ordner bleibt. Fehlt der gewohnte Ordner beim Start, fragt Monetly nach,
+statt leer anzufangen.
+
 ## Entscheidungen
 | Datum | Entscheidung | Warum |
 |---|---|---|
 | 30.12.2026 | Eigenes Programm am PC, kein Handy-Programm | Handyfotos kommen später über einen Ordner in der Cloud |
+| 31.12.2026 | Monatsplan als eigener Bereich, „Nur planen“ und fertige Auswahlen für die Seitenleiste | wer nur Gehalt und Fixkosten oder nur das Auto will, soll vom Rest nichts sehen |
+| 31.12.2026 | Neues Paket PySide6-Pdf | Vorschau für PDFs, rund 3 MB |
 | 30.12.2026 | KI ist immer freiwillig: kein Download ohne Klick, läuft im Hintergrund; die KI von Quittly darf mitbenutzt werden | war verwirrend; spart 4 bis 8 GB |
 | 30.12.2026 | Aussehen, Bedienung und Sicherung wie in Quittly, sonst keine Verbindung | gewohnt, aber zwei getrennte Welten |
 | 30.12.2026 | Konten sind freiwillig | wer nur Einnahmen und Ausgaben sehen will, braucht sie nicht |

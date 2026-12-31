@@ -1,5 +1,15 @@
 """Versionsverlauf: neueste oben. (Version, Datum, Titel, [Punkte]) – wird im Programm und im GitHub-Release gezeigt."""
 VERSIONEN = [
+    ("0.3.0", "31.12.2026", "Monatsplan und eigene Seitenleiste", [
+        "Neu: Monatsplan. Auf einen Blick, was hereinkommt, wohin es geht und was übrig bleibt, mit „Was wäre, wenn?“ zum Ausprobieren",
+        "Gehaltsliste zum Eintragen wie in Excel, auch ganze Blöcke lassen sich einfügen. Abgaben rechnet Monetly selbst",
+        "Seitenleiste mit „Bearbeiten“: Bereiche ein- und ausblenden und ordnen, dazu fertige Auswahlen wie „Nur Gehalt & Fixkosten“ oder „Nur Fahrzeuge“",
+        "„Nur planen“ für alle, die keine einzelnen Buchungen führen wollen: keine fälligen Zahlungen, nichts zu bestätigen",
+        "Vorschau für PDFs, Bilder und Texte in „Dokumente“ und bei allen Anhängen. „Unterlagen“ beim Fahrzeug hat jetzt Filter",
+        "Fahrzeuge: FIN, Farbe, Baujahr, Motor und Kaufpreis, dazu geschätzter Verkaufspreis mit Wertverlust, auf Wunsch im Vermögen",
+        "Teile und Zahlungen bei Reparaturen bedienst du mit Pfeiltasten, Tab und Enter wie in Excel, samt Kopieren und Einfügen",
+        "Der Datenordner lässt sich in den Einstellungen ändern. Der alte bleibt dabei stehen",
+    ]),
     ("0.2.2", "30.12.2026", "KI ganz freiwillig", [
         "Die KI ist klar als Zusatz gekennzeichnet. Vor dem Laden siehst du, wie groß der Download ist, und ohne KI bleibt der Kontoauszug aufgeräumt",
         "Der Download läuft im Hintergrund mit Anzeige unten im Fenster. Du kannst weiterarbeiten oder jederzeit abbrechen",

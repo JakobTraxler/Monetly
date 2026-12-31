@@ -3,13 +3,15 @@ from datetime import date
 
 from PySide6.QtCore import QSize, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLineEdit, QMenu, QPushButton, QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLineEdit, QMenu, QPushButton, QSplitter, QTabWidget, QVBoxLayout, QWidget)
 
 from . import dialoge as D
+from . import dialoge_fahrzeug as DF
 from . import dialoge_geld as DG
 from . import handy, icons
 from . import rechnen as R
 from . import theme as T
+from .ansicht import Ansicht, AnsichtDialog
 from .core import ARTEN, STRG, MONATE, WERTARTEN, datum, euro, monate_dazu, zahl
 from .linien import Linien
 from .widgets import (BLAU, DUNKEL, GRAU, GRUEN, ROT, Diagramm, Fortschritt, Kennzahl, Liste, OrdnenDialog, Seite, euro_kurz,
@@ -127,7 +129,7 @@ class Uebersicht(Seite):
 
     def _todo(self, j, m):
         f, v = karte("Was ist noch zu tun?")
-        h = R.hinweise(self.db)
+        h = R.hinweise(self.db, termine=not self.main.nur_plan())
         n = len(handy.neue(self.main.config))
         if n:
             h.insert(0, (BLAU, f"{n} neue{'s Foto' if n == 1 else ' Fotos und Dokumente'} vom Handy zuordnen", ("handy", None)))
@@ -403,6 +405,7 @@ class FixListe(Liste):
 
     def laden(self):
         out, heute = [], date.today().isoformat()
+        plan = self.main.nur_plan()
         for x in self.db.all("""SELECT x.*, k.name kat, k.symbol, k.farbe, f.name fz, g.name gruppe, o.name konto, z.name zk, z.symbol zks, z.farbe zkf, s.name zs, s.symbol zss,
                 s.farbe zsf, w.name zw, w.symbol zws, w.farbe zwf, (SELECT GROUP_CONCAT(p.name, ', ') FROM fix_mitzahler m JOIN personen p ON p.id=m.person_id WHERE m.fixkosten_id=x.id) mit
                 FROM fixkosten x LEFT JOIN kategorien k ON k.id=x.kategorie_id LEFT JOIN fahrzeuge f ON f.id=x.fahrzeug_id LEFT JOIN gruppen g ON g.id=x.gruppe_id
@@ -416,12 +419,15 @@ class FixListe(Liste):
             v = R.preisverlauf(self.db, x["id"])
             letzte = v[-1] if len(v) > 1 else None
             stand = "" if an else "  (pausiert)" if x["pause"] else "  (beendet)"
+            termin = x["naechste"]
+            while plan and termin < heute:      # nur Monatsplan: der nächste Termin läuft einfach weiter
+                termin = R.naechster_termin(x, termin)
             out.append((x["id"], dict(
                 name=(x["name"] + stand, x["name"].lower(), None if an else GRAU), kat=(n, n.lower(), farb, sym or "tag"), betrag=(euro(x["betrag"]), x["betrag"]),
                 wie=(R.rhythmus_text(x["rhythmus"], x["einheit"]), f"{1000 - R.mal_im_jahr(x):010.4f}"), monat=(euro(pm), pm), konto=x["konto"], mit=x["mit"], fz=x["fz"] or x["gruppe"],
                 preis=(f"{euro(letzte[2], True)} seit {letzte[0][5:7]}/{letzte[0][:4]}", letzte[2], ROT if letzte[2] > 0 else GRUEN) if letzte else ("", 0),
                 ende=(datum(x["ende"], ""), x["ende"] or ""), notiz=x["notiz"],
-                naechste=((datum(x["naechste"]) if an else "") + (" ⟳" if x["auto"] and an else ""), x["naechste"], ROT if an and x["naechste"] <= heute else None))))
+                naechste=((datum(termin) if an else "") + (" ⟳" if x["auto"] and an and not plan else ""), termin, ROT if an and not plan and termin <= heute else None))))
         self.fuellen(out)
 
     def _menue(self, m, ids):
@@ -456,6 +462,7 @@ def faellig_knopf(seite, art):
 
     def zeigen():
         n = len(R.faellige(seite.db))
+        b.setVisible(not seite.main.nur_plan())
         b.setText(f" {n} fällige bestätigen" if n else " Nichts fällig")
         b.setEnabled(bool(n))
     return b, zeigen
@@ -465,6 +472,7 @@ def faellig_knopf(seite, art):
 class Einkommen(MitReitern):
     def __init__(self, main):
         super().__init__(main, "einkommen", "Einkommen", "Wie sich Gehalt und andere Einnahmen entwickeln.")
+        self.kopf.addWidget(knopf("Gehaltsliste", lambda: main.dialog(DG.GehaltDialog(self, self.db)), "tabelle", tip="Alle Gehälter in einer Tabelle wie in Excel eintragen"))
         self.kopf.addWidget(neu_knopf([("Einnahme", "einnahmen", lambda: main.neue_buchung("einnahme")),
                                        ("Regelmäßiges Einkommen", "wiederholen", lambda: main.dialog(DG.FixDialog(self, self.db, art="einnahme"))),
                                        ("Grundgehalt ab Datum", "gehalt", lambda: main.dialog(DG.GrundgehaltDialog(self, self.db)))]))
@@ -664,7 +672,7 @@ class Fixkosten(MitReitern):
 
 # ---------------------------------------------------------------- Vermögen
 class Vermoegen(Seite):
-    """Zeilen-ids: Werte positiv, Konten negativ. Klick auf eine Zeile oder Linie hebt sie im Diagramm hervor."""
+    """Zeilen-ids: Werte positiv, Konten negativ, Fahrzeuge ab AUTO. Klick auf eine Zeile oder Linie hebt sie im Diagramm hervor."""
 
     def __init__(self, main):
         super().__init__(main, "vermoegen", "Vermögen", "Konten, Aktien, ETFs und andere Werte, abzüglich Schulden.")
@@ -708,16 +716,20 @@ class Vermoegen(Seite):
         if self.main.dialog(d):
             self.main.kurse_laden(True)
 
+    AUTO = 10_000_000
+
     def _auf(self, i):
+        if i > self.AUTO:
+            return self.main.dialog(DF.WertDialog(self, self.db, i - self.AUTO))
         self._wert(DG.WertDialog(self, self.db, id_=i)) if i > 0 else self.main.dialog(DG.KontoDialog(self, self.db, -i))
 
     # ------------------------------------------------------------ Verlauf
     @staticmethod
     def _key(i):
-        return f"w{i}" if i > 0 else f"k{-i}"
+        return f"f{i - Vermoegen.AUTO}" if i > Vermoegen.AUTO else f"w{i}" if i > 0 else f"k{-i}"
 
     def _linie(self, key, dazu):
-        i = int(key[1:]) * (1 if key[0] == "w" else -1) if key and key[0] in "wk" and key[1:].isdigit() else None
+        i = int(key[1:]) * (-1 if key[0] == "k" else 1) + (self.AUTO if key[0] == "f" else 0) if key and key[0] in "wkf" and key[1:].isdigit() else None
         an = set(self.l.auswahl())
         neu = (an ^ {i} if dazu else {i}) if i is not None else (an if dazu else set())
         self.l._baut = True
@@ -806,6 +818,11 @@ class Vermoegen(Seite):
                 gewinn=(f"{euro(gw, True)} ({'+' if gw >= 0 else ''}{zahl(100 * gw / ein, 1)} %)" if gw is not None else "", gw or 0, euro_text(gw or 0)),
                 stand=(f"{datum(z['kurs_zeit'][:10])} {z['kurs_zeit'][11:16]}" if z["kurs_zeit"] else "von Hand" if m is not None else "", z["kurs_zeit"] or ""),
                 teil=(f"{zahl(100 * w / brutto, 1)} %", w) if w is not None and s > 0 else ("", 0))))
+        for z in self.db.all("SELECT * FROM fahrzeuge WHERE archiv=0 AND im_vermoegen=1"):
+            w = R.fahrzeug_wert(self.db, z["id"])
+            if w:
+                out.append((self.AUTO + z["id"], dict(name=z["name"], art=("Fahrzeug", "fahrzeug", z["farbe"], z["symbol"] or "auto"), wert=(euro(w[0]), w[0]), stand=(f"geschätzt {datum(w[1])}", w[1]),
+                                                      menge=("", 0), kurs=("", 0), gewinn=("", 0), div=("", 0), spar=("", 0), teil=(f"{zahl(100 * w[0] / brutto, 1)} %", w[0]))))
         self.l.fuellen(out)
         self._diagramm()
 
@@ -814,6 +831,10 @@ class Vermoegen(Seite):
             return
         i = ids[0]
         m.addAction("Bearbeiten …", lambda: self._auf(i))
+        if i > self.AUTO:
+            m.addAction("Fahrzeug öffnen", lambda: self.main.go(("fahrzeuge", i - self.AUTO)))
+            m.addAction("Nicht zum Vermögen zählen", lambda: (self.db.save("fahrzeuge", dict(im_vermoegen=0), i - self.AUTO), self.main.geaendert()))
+            return
         if i < 0:
             m.addAction("Kontostand abgleichen …", lambda: self.main.dialog(DG.AbgleichDialog(self, self.db, -i)))
             m.addAction("Aus Erspartem bezahlen …", lambda: self.main.neue_buchung("ausgabe", dict(art="ausgabe", konto_id=-i, erspart=1)))
@@ -958,19 +979,54 @@ class Sparen(MitReitern):
 # ---------------------------------------------------------------- Dokumente
 class Dokumente(Seite):
     def __init__(self, main):
-        super().__init__(main, "dokumente", "Dokumente", "Alle Belege, Fotos und Unterlagen. Doppelklick öffnet die Datei.")
+        super().__init__(main, "dokumente", "Dokumente", "Alle Belege, Fotos und Unterlagen. Ein Klick zeigt die Vorschau, Doppelklick zeigt sie groß.")
         self.such = QLineEdit()
         self.such.setPlaceholderText("Suchen …")
         self.such.setMinimumWidth(260)
         icons.search_icon(self.such)
         self.such.textChanged.connect(lambda _: self.refresh())
         self.kopf.addWidget(self.such)
+        self.b_vor = knopf("Vorschau", self._umschalten, "anzeigen")
+        self.b_vor.setCheckable(True)
+        self.b_vor.setChecked(main.config.get("dok_vorschau", True))
+        self.kopf.addWidget(self.b_vor)
         self.kopf.addWidget(knopf("Fotos vom Handy", lambda: main.go(("handy", None)), "bild"))
         self.l = Liste(main.config, "dokumente", [("name", "Datei", 300), ("zu", "Gehört zu", 340), ("datum", "Hinzugefügt", 120)], self.menue, dehnen="zu")
         self.l.setIconSize(QSize(30, 30))
         self.l.sortiere("datum")
-        self.l.geoeffnet.connect(self.oeffnen)
-        self.v.addWidget(self.l, 1)
+        self.l.geoeffnet.connect(self.gross)
+        self.l.itemSelectionChanged.connect(lambda: self.l._baut or self._zeigen())
+        self.a = Ansicht("Datei anklicken für eine Vorschau.\nMit den Pfeiltasten geht es zur nächsten.")
+        self.teiler = QSplitter()
+        self.teiler.setChildrenCollapsible(False)
+        self.teiler.addWidget(self.l)
+        self.teiler.addWidget(self.a)
+        self.teiler.setSizes([620, 480])
+        self.a.layout().setContentsMargins(10, 0, 0, 0)
+        self.v.addWidget(self.teiler, 1)
+        self._umschalten()
+
+    def _umschalten(self):
+        if self.main.config.get("dok_vorschau", True) != self.b_vor.isChecked():
+            self.main.config.set("dok_vorschau", self.b_vor.isChecked())
+        self.b_vor.setText(" Vorschau ausblenden" if self.b_vor.isChecked() else " Vorschau zeigen")
+        self.a.setVisible(self.b_vor.isChecked())
+        self._zeigen()
+
+    def _datei(self, i):
+        r = self.db.one("SELECT name, pfad FROM dateien WHERE id=?", (i,))
+        return (r["name"], self.db.datei_pfad(r)) if r else None
+
+    def _zeigen(self):
+        if not self.b_vor.isChecked():
+            return self.a.leeren()
+        ids = self.l.auswahl()
+        d = self._datei(ids[-1]) if ids else None
+        self.a.zeigen(d[1], d[0]) if d else self.a.leeren()
+
+    def gross(self, i):
+        ids = [self.l.item(z, 0).data(Qt.UserRole) for z in range(self.l.rowCount())]
+        AnsichtDialog(self, [self._datei(x) for x in ids], ids.index(i)).exec()
 
     def refresh(self):
         t = self.such.text().strip().lower()
@@ -986,12 +1042,15 @@ class Dokumente(Seite):
             for z in range(min(self.l.rowCount(), 300)):
                 it = self.l.item(z, s)
                 it.setIcon(vorschau(self.db.datei_pfad(self.db.one("SELECT pfad FROM dateien WHERE id=?", (it.data(Qt.UserRole),))), 30))
+        self._zeigen()
 
     def oeffnen(self, i):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.db.datei_pfad(self.db.one("SELECT pfad FROM dateien WHERE id=?", (i,))))))
 
     def menue(self, m, ids):
-        m.addAction("Öffnen", lambda: [self.oeffnen(i) for i in ids[:10]])
+        if len(ids) == 1:
+            m.addAction("Groß ansehen", lambda: self.gross(ids[0]))
+        m.addAction("Mit dem üblichen Programm öffnen", lambda: [self.oeffnen(i) for i in ids[:10]])
         r = self.db.one("SELECT buchung_id, reparatur_id FROM dateien WHERE id=?", (ids[0],))
         if len(ids) == 1 and (r["buchung_id"] or r["reparatur_id"]):
             m.addAction("Zugehörigen Eintrag öffnen …", lambda: self.main.go(("reparatur", r["reparatur_id"]) if r["reparatur_id"] else ("buchung", r["buchung_id"])))
@@ -999,6 +1058,7 @@ class Dokumente(Seite):
 
     def _weg(self, ids):
         if fragen(self, "Dateien löschen", f"{len(ids)} Datei(en) endgültig löschen? Die Buchungen bleiben erhalten."):
+            self.a.leeren()
             for i in ids:
                 self.db.datei_loeschen(i)
             self.main.geaendert()

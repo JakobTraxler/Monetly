@@ -107,6 +107,10 @@ def demo(db):
     db.save("fahrzeuge", dict(sorte="super95"), m)
     db.save("kategorien", dict(budget=25000), k("Lebensmittel"))
     db.save("kategorien", dict(budget=9000), k("Essen gehen"))
+    db.save("kategorien", dict(budget=13000), k("Sprit"))
+    db.save("fahrzeuge", dict(fin="BEISPIEL000000001", lack="Blau", baujahr="2017", motor="1.6 Diesel, 85 kW", kauf_datum="2023-03-15", kauf_preis=1290000, kauf_km=52000, im_vermoegen=1), a)
+    for d, w_ in (("2026-01-15", 920000), ("2026-12-15", 840000)):
+        db.run("INSERT INTO fahrzeug_werte VALUES(?,?,?)", (a, d, w_))
 
 
 def main(ziel):
@@ -119,6 +123,9 @@ def main(ziel):
     from app.handy import HandyDialog
     from app.rueckblick import RueckblickDialog
     from app.widgets import SymbolDialog
+    from app.leiste import StartDialog
+    from app.plan import BudgetDialog
+    from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QLabel
     ziel.mkdir(parents=True, exist_ok=True)
     app = app_vorbereiten(["Monetly"])
@@ -159,6 +166,22 @@ def main(ziel):
                  ("faellig", DG.FaelligDialog(w, db)), ("konto", DG.KontoDialog(w, db)), ("etf", DG.WertDialog(w, db, id_=2)), ("handy", HandyDialog(w)), ("rueckblick", RueckblickDialog(w, 2026)),
                  ("symbol", SymbolDialog(w, db, "motorrad", "#dc2626"))):
         d.show()
+        foto(f"fenster-{n}", d)
+        d.close()
+    p = w.seiten["plan"]
+    w.go("plan")
+    p.t.item(2, 3).setText("180")
+    p.t.item(6, 0).setCheckState(Qt.Unchecked)
+    foto("plan-ausprobiert")
+    p._zurueck()
+    w.leiste_bearbeiten()
+    foto("seitenleiste")
+    w._leiste_zu()
+    for n, d in (("gehaltsliste", DG.GehaltDialog(w, db)), ("wert", DF.WertDialog(w, db, 1)), ("fahrzeug", D.FahrzeugDialog(w, db, 1)), ("start", StartDialog(w)), ("budget", BudgetDialog(w, db))):
+        d.show()
+        if n == "wert":
+            d.preise.setText("8.200; 8.900; 8.600")
+            d.ab.setValue(5)
         foto(f"fenster-{n}", d)
         d.close()
     from app.servicemappe import erzeugen
@@ -222,11 +245,42 @@ def main(ziel):
     beispielbild(Path(tempfile.gettempdir()) / "monetly-foto.png", ["Beispielfoto"])
     db.datei_hinzufuegen(Path(tempfile.gettempdir()) / "monetly-foto.png", reparatur_id=1)
     erzeugen(db, 1, ziel / "service-mappe.pdf", "#157D83")
+    db.datei_hinzufuegen(ziel / "service-mappe.pdf", fahrzeug_id=1)
+    w.go("dokumente")
+    w.seiten["dokumente"].l.selectRow(0)
+    foto("dokumente")
+    w.go(("fahrzeuge", 1))
+    w.seiten["fahrzeuge"].reiter.setCurrentIndex(3)
+    foto("fahrzeug-unterlagen")
+    from app.ansicht import AnsichtDialog
+    d = AnsichtDialog(w, [("Service-Mappe", ziel / "service-mappe.pdf"), ("Foto", Path(tempfile.gettempdir()) / "monetly-foto.png")])
+    d.show()
+    ende = time.time() + 1.5                    # PDF-Seiten werden im Hintergrund gezeichnet
+    while time.time() < ende:
+        app.processEvents()
+        time.sleep(0.02)
+    foto("fenster-vorschau", d)
+    d.close()
     c.set("darstellung", "dunkel")
     w.aussehen()
     app.processEvents()
     w.go("uebersicht")
     foto("dunkel")
+    w.go("plan")
+    w.seiten["plan"].t.item(6, 0).setCheckState(Qt.Unchecked)
+    foto("dunkel-plan")
+    w.seiten["plan"]._zurueck()
+    w.leiste_bearbeiten()
+    foto("dunkel-seitenleiste")
+    w._leiste_zu()
+    w.go("dokumente")
+    foto("dunkel-dokumente")
+    w.go(("fahrzeuge", 1))
+    foto("dunkel-fahrzeug")
+    d = DG.GehaltDialog(w, db)
+    d.show()
+    foto("dunkel-gehaltsliste", d)
+    d.close()
     w.go("vermoegen")
     foto("dunkel-vermoegen")
     w.go("sprit")

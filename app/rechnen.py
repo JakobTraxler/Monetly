@@ -102,6 +102,7 @@ def vermoegen(db):
         ein = bestand(db, z)[1] if z["menge"] is not None else None
         if ein:
             v["gewinn"] += w - ein
+    v["sonst"] += sum(fahrzeug_wert(db, f["id"])[0] for f in db.all("SELECT id FROM fahrzeuge WHERE archiv=0 AND im_vermoegen=1") if fahrzeug_wert(db, f["id"]))
     v["gesamt"] = v["konten"] + v["papiere"] + v["sonst"] - v["schulden"]
     return v
 
@@ -170,13 +171,14 @@ def eingezahlt(db, z, tg):
 def beginn(db):
     """Ab wann es überhaupt Vermögen gibt."""
     return db.wert("SELECT MIN(d) FROM (SELECT MIN(seit) d FROM konten WHERE archiv=0 UNION ALL SELECT MIN(seit) FROM werte WHERE archiv=0 "
-                   "UNION ALL SELECT MIN(datum) FROM buchungen WHERE art='sparen' AND wert_id IS NOT NULL)")
+                   "UNION ALL SELECT MIN(datum) FROM buchungen WHERE art='sparen' AND wert_id IS NOT NULL "
+                   "UNION ALL SELECT MIN(w.datum) FROM fahrzeug_werte w JOIN fahrzeuge f ON f.id=w.fahrzeug_id WHERE f.archiv=0 AND f.im_vermoegen=1)")
 
 
 def verlauf(db, von, bis=None):
     """Verlauf je Konto und Wert aus Buchungen und Tageskursen nachgerechnet.
     → dict(tage, linien={schlüssel: dict(name, farbe, art, werte, kurs)}, gesamt=[…], kursgewinn, geld) – Geld in Cent.
-    Schlüssel: 'k<id>' Konto, 'w<id>' Wert. kursgewinn = Veränderung durch Kurse, geld = alles andere (Einzahlungen, Ausgaben …)."""
+    Schlüssel: 'k<id>' Konto, 'w<id>' Wert, 'f<id>' Fahrzeug. kursgewinn = Veränderung durch Kurse, geld = alles andere (Einzahlungen, Ausgaben …)."""
     bis = bis or date.today().isoformat()
     tg, linien = tage(von, bis), {}
     for k in db.all("SELECT * FROM konten WHERE archiv=0"):
@@ -201,6 +203,11 @@ def verlauf(db, von, bis=None):
             continue                            # noch nie ein Kurs: Der Wert wäre geraten
         linien[f"w{z['id']}"] = dict(name=z["name"], farbe=z["farbe"], art=z["art"], werte=[round(mf(t) * x * 100) for t, x in zip(tg, k)], kurs=k)
         gewinn += sum(mf(a) * (y - x) * 100 for a, x, y in zip(tg, k, k[1:]))
+    for z in db.all("SELECT * FROM fahrzeuge WHERE archiv=0 AND im_vermoegen=1"):
+        f = _zuletzt([(r["datum"], r["wert"]) for r in db.all("SELECT * FROM fahrzeug_werte WHERE fahrzeug_id=? ORDER BY datum", (z["id"],))])
+        w = [f(t) or 0 for t in tg]
+        if any(w):
+            linien[f"f{z['id']}"] = dict(name=z["name"], farbe=z["farbe"], art="fahrzeug", werte=w, kurs=None)
     ges = [sum(x["werte"][i] for x in linien.values()) for i in range(len(tg))]
     return dict(tage=tg, linien=linien, gesamt=ges, kursgewinn=round(gewinn), geld=ges[-1] - ges[0] - round(gewinn))
 
@@ -246,6 +253,15 @@ def faellige(db, bis=None, art=None):
             out.append((f, d))
             d, n = naechster_termin(f, d), n + 1
     return sorted(out, key=lambda x: x[1])
+
+
+def neu_beginnen(db, heute=None):
+    """Offene Termine aus der Vergangenheit überspringen, z. B. nach einer Zeit nur mit dem Monatsplan. → Anzahl"""
+    n = 0
+    for f, d in faellige(db, heute):
+        fix_ueberspringen(db, f, d)
+        n += 1
+    return n
 
 
 def fix_buchen(db, f, d, betrag=None, stueck=None, kurs=None):
@@ -509,6 +525,51 @@ def fahrzeug_werte(db, fz):
     return w
 
 
+# ---------------------------------------------------------------- Was das Fahrzeug wert ist
+def kaufpreis(db, fz):
+    """(Cent oder None, 'eingetragen' | 'buchung' | None) – eingetragen beim Fahrzeug, sonst die Buchungen der Kategorie „Fahrzeug: Kauf“"""
+    p = db.wert("SELECT kauf_preis FROM fahrzeuge WHERE id=?", (fz,))
+    if p is not None:
+        return p, "eingetragen"
+    b = db.wert("SELECT SUM(b.betrag) FROM buchungen b JOIN kategorien k ON k.id=b.kategorie_id WHERE b.fahrzeug_id=? AND b.art='ausgabe' AND k.name='Fahrzeug: Kauf'", (fz,))
+    return (b, "buchung") if b else (None, None)
+
+
+def fahrzeug_wert(db, fz):
+    """(Cent, Datum) der letzten Schätzung oder None"""
+    r = db.one("SELECT wert, datum FROM fahrzeug_werte WHERE fahrzeug_id=? ORDER BY datum DESC LIMIT 1", (fz,))
+    return (r["wert"], r["datum"]) if r else None
+
+
+def aus_vergleich(preise, abschlag=0):
+    """Mittlerer Preis (Median) aus Vergleichspreisen in Cent, abzüglich Abschlag in %, auf 50 € gerundet"""
+    p = sorted(preise)
+    m = p[len(p) // 2] if len(p) % 2 else (p[len(p) // 2 - 1] + p[len(p) // 2]) / 2
+    return round(m * (1 - abschlag / 100) / 5000) * 5000
+
+
+def wertverlust(db, fz):
+    """dict(kauf, quelle, wert, stand, verkauft, verlust, jahr, je_km) – fehlt etwas, steht dort None"""
+    f = db.one("SELECT * FROM fahrzeuge WHERE id=?", (fz,))
+    kauf, quelle = kaufpreis(db, fz)
+    verkauft = f["verkauf_preis"] is not None
+    w = (f["verkauf_preis"], f["verkauf_datum"]) if verkauft else fahrzeug_wert(db, fz) or (None, None)
+    r = dict(kauf=kauf, quelle=quelle, wert=w[0], stand=w[1], verkauft=verkauft, verlust=None, jahr=None, je_km=None)
+    if kauf is None or w[0] is None:
+        return r
+    r["verlust"] = kauf - w[0]
+    ab = f["kauf_datum"] or (db.wert("SELECT MIN(b.datum) FROM buchungen b JOIN kategorien k ON k.id=b.kategorie_id WHERE b.fahrzeug_id=? AND k.name='Fahrzeug: Kauf'", (fz,))
+                             if quelle == "buchung" else None)
+    if ab and w[1]:
+        tage_ = (date.fromisoformat(w[1]) - date.fromisoformat(ab)).days
+        if tage_ >= 90:                         # nach ein paar Tagen wäre „pro Jahr“ geraten
+            r["jahr"] = round(r["verlust"] * 365.25 / tage_)
+    km = aktueller_km(db, fz)
+    if f["kauf_km"] is not None and km and km - f["kauf_km"] >= 500:
+        r["je_km"] = r["verlust"] / 100 / (km - f["kauf_km"])
+    return r
+
+
 def km_problem(db, fz, d, km, ausser_buchung=None):
     """Passt der km-Stand zum Datum? Vergleicht mit den Tankungen davor und danach. Text oder None.
     Auf volle Tausend gerundete Stände (54.000) dürfen bis zu 1.000 abweichen."""
@@ -610,10 +671,10 @@ def getankt_verglichen(db, gebiet, sorte="diesel", fz=None):
 
 
 # ---------------------------------------------------------------- „Was ist noch zu tun?“
-def hinweise(db, heute=None):
-    """[(farbe, text, ziel)] – ziel ist ein Bereich oder (Bereich, Zusatz)."""
+def hinweise(db, heute=None, termine=True):
+    """[(farbe, text, ziel)] – ziel ist ein Bereich oder (Bereich, Zusatz). termine=False: nur Monatsplan, nichts zum Bestätigen."""
     out = []
-    n = len(faellige(db, heute))
+    n = len(faellige(db, heute)) if termine else 0
     if n:
         out.append(("#dc2626", f"{n} regelmäßige Zahlung{'en' if n > 1 else ''} fällig – bestätigen", ("faellig", None)))
     for s in service_stand(db, heute=heute):
@@ -643,6 +704,105 @@ def hinweise(db, heute=None):
     for k in nach_kategorie(db, int(heute[:4]), int(heute[5:7])):
         if k["budget"] and k["summe"] > k["budget"]:
             out.append(("#d97706", f"Budget {k['name']}: {euro(k['summe'])} von {euro(k['budget'])} diesen Monat", ("sparen", 2)))
+    return out
+
+
+# ---------------------------------------------------------------- Monatsplan
+AUTO = ("Sprit", "Vignette & Maut")
+
+
+def _gruppe(kategorie, fahrzeug=False):
+    k = kategorie or "Ohne Kategorie"
+    return "Fahrzeuge" if fahrzeug or k in AUTO or k.startswith("Fahrzeug") else k
+
+
+def monatsplan(db, heute=None):
+    """Ein Durchschnittsmonat: dict(einnahmen=[…], posten=[…], einnahme, fix, budget, sparen, rest) in Cent.
+    posten: dict(key, id, art fix|budget|sparen, name, gruppe, farbe, symbol, monat, wie). Es zählt der eigene Anteil.
+    Deckt sich ein Budget mit Fixkosten derselben Kategorie, zählt nur, was darüber hinausgeht."""
+    ein, posten, je_kat = [], [], {}
+    for x in db.all("""SELECT x.*, k.name kat, k.symbol, k.farbe FROM fixkosten x LEFT JOIN kategorien k ON k.id=x.kategorie_id ORDER BY x.name"""):
+        if not fix_aktiv(x, heute):
+            continue
+        m, wie = pro_monat(x), rhythmus_text(x["rhythmus"], x["einheit"])
+        if x["art"] == "einnahme":
+            ein.append(dict(id=x["id"], name=x["name"], kat=x["kat"], monat=m, quelle="regelmaessig"))
+            continue
+        spar = x["art"] == "sparen"
+        if not spar:
+            je_kat[x["kategorie_id"]] = je_kat.get(x["kategorie_id"], 0) + m
+        posten.append(dict(key=f"x{x['id']}", id=x["id"], art="sparen" if spar else "fix", name=x["name"], gruppe="Sparen" if spar else _gruppe(x["kat"], x["fahrzeug_id"] or x["gruppe_id"]),
+                           farbe="#7c3aed" if spar else x["farbe"], symbol="sparschwein" if spar else x["symbol"], monat=m, wie=wie))
+    if not any(e["kat"] == "Gehalt" for e in ein):      # noch kein laufendes Gehalt angelegt: das letzte normale Gehalt nehmen
+        g = letztes_gehalt(db)
+        if g:
+            ein.insert(0, dict(id=g["id"], name=f"Letztes Gehalt vom {datum(g['datum'])}", kat="Gehalt", monat=g["betrag"], quelle="letztes"))
+    for k in db.all("SELECT * FROM kategorien WHERE art='ausgabe' AND archiv=0 AND budget>0 ORDER BY name"):
+        m = k["budget"] - je_kat.get(k["id"], 0)
+        if m > 0:
+            posten.append(dict(key=f"b{k['id']}", id=k["id"], art="budget", name=k["name"], gruppe=_gruppe(k["name"]), farbe=k["farbe"], symbol=k["symbol"], monat=m,
+                               wie="Budget" + (" über die Fixkosten hinaus" if k["id"] in je_kat else "")))
+    r = dict(einnahmen=ein, posten=sorted(posten, key=lambda p: -p["monat"]), einnahme=sum(e["monat"] for e in ein))
+    for a in ("fix", "budget", "sparen"):
+        r[a] = sum(p["monat"] for p in posten if p["art"] == a)
+    r["rest"] = r["einnahme"] - r["fix"] - r["budget"] - r["sparen"]
+    return r
+
+
+def letztes_gehalt(db):
+    return db.one("SELECT b.* FROM buchungen b JOIN kategorien k ON k.id=b.kategorie_id WHERE b.art='einnahme' AND k.name='Gehalt' AND b.sonder=0 AND b.datum IS NOT NULL "
+                  "ORDER BY b.datum DESC, b.id DESC LIMIT 1")
+
+
+def plan_gruppen(plan):
+    """[(name, farbe, cent)] – Fixkosten und Budgets je Gruppe nach Größe, danach Sparen"""
+    g = {}
+    for p in plan["posten"]:
+        z = g.setdefault(p["gruppe"], [p["gruppe"], p["farbe"], 0])     # Farbe des größten Postens
+        z[2] += p["monat"]
+    g = [z for z in sorted(g.values(), key=lambda z: (z[0] == "Sparen", -z[2])) if z[2] > 0]
+    belegt = {"#7c3aed"} if g and g[-1][0] == "Sparen" else set()
+    for z in g:                                 # gleiche Farben im Balken wären nicht zu unterscheiden
+        if z[0] != "Sparen" and (z[1] or "").lower() in belegt | {""}:
+            z[1] = next((f for f in ("#2563eb", "#16a34a", "#d97706", "#0891b2", "#db2777", "#65a30d", "#92400e", "#dc2626", "#374151") if f not in belegt), "#6b7280")
+        belegt.add(z[1].lower())
+    return [tuple(z) for z in g]
+
+
+def plan_hinweise(db, plan, heute=None):
+    """[(farbe, text, ziel oder None)] – nur Tatsachen aus den eigenen Zahlen, keine Ratschläge"""
+    h, out = heute or date.today().isoformat(), []
+    ein, posten = plan["einnahme"], plan["posten"]
+    if ein and plan["rest"] < 0:
+        out.append(("#dc2626", f"Verplant ist mehr, als hereinkommt: es fehlen {euro(-plan['rest'])} im Monat", None))
+    g = letztes_gehalt(db)
+    fest = [e for e in plan["einnahmen"] if e["kat"] == "Gehalt" and e["quelle"] == "regelmaessig"]
+    if g and len(fest) == 1 and abs(g["betrag"] - fest[0]["monat"]) > max(500, fest[0]["monat"] / 100) and g["datum"] >= monate_dazu(h, -3):
+        out.append(("#d97706", f"Dein letztes Gehalt war {euro(g['betrag'])}, im Plan stehen {euro(fest[0]['monat'])}", ("fix", fest[0]["id"])))
+    ab = monate_dazu(h, -12)
+    for p in posten:
+        if p["art"] != "fix":
+            continue
+        v = [x for x in preisverlauf(db, p["id"]) if x[2]]
+        if v and v[-1][2] > 0 and ab <= v[-1][0] <= h:
+            f = db.one("SELECT * FROM fixkosten WHERE id=?", (p["id"],))
+            out.append(("#dc2626", f"{p['name']} wurde am {datum(v[-1][0])} um {euro(v[-1][2])} teurer, das sind {euro(round(v[-1][2] * mal_im_jahr(f)))} im Jahr", ("fix", p["id"])))
+    kosten = [p for p in posten if p["art"] != "sparen"]
+    if ein and len(kosten) > 3:
+        drei = kosten[:3]
+        out.append(("#2563eb", f"Die drei größten Posten ({', '.join(p['name'] for p in drei)}) brauchen {zahl(100 * sum(p['monat'] for p in drei) / ein, 0)} % deines Einkommens", None))
+    abos = [p for p in kosten if p["gruppe"] == "Abos & Mitgliedschaften" and p["art"] == "fix"]
+    if len(abos) > 1:
+        out.append(("#db2777", f"{len(abos)} Abos und Mitgliedschaften kosten zusammen {euro(sum(p['monat'] for p in abos) * 12)} im Jahr", None))
+    selten = [x for x in db.all("SELECT * FROM fixkosten WHERE art='ausgabe'") if fix_aktiv(x, h) and mal_im_jahr(x) <= 4.01]
+    if selten:
+        out.append(("#0891b2", f"Für Zahlungen, die nur ein paar Mal im Jahr kommen, brauchst du im Schnitt {euro(sum(pro_monat(x) for x in selten))} im Monat auf der Seite", None))
+    erster = date.fromisoformat(h).replace(day=1)
+    drei_monate = [monate_dazu(erster.isoformat(), -i)[:7] for i in (1, 2, 3)]
+    for k in db.all("SELECT * FROM kategorien WHERE art='ausgabe' AND budget>0"):
+        s = [db.wert(f"SELECT COALESCE(SUM({MEIN}),0) FROM buchungen WHERE art='ausgabe' AND kategorie_id=? AND datum LIKE ?", (k["id"], m + "%")) for m in drei_monate]
+        if all(s) and sum(s) / 3 > k["budget"] * 1.05:
+            out.append(("#d97706", f"{k['name']}: im Schnitt {euro(round(sum(s) / 3))} in den letzten drei Monaten, geplant sind {euro(k['budget'])}", ("sparen", 2)))
     return out
 
 

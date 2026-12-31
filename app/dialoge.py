@@ -597,16 +597,38 @@ class FahrzeugDialog(Dlg):
             self.sorte.addItem(t, k)
         self.sorte.setCurrentIndex(max(0, self.sorte.findData(g("sorte") or "diesel")))
         self.sorte.setToolTip("Für den Vergleich mit den Spritpreisen")
+        self.fin, self.lack, self.bj, self.motor = (QLineEdit(g(k) or "") for k in ("fin", "lack", "baujahr", "motor"))
+        self.fin.setPlaceholderText("Fahrgestellnummer, steht im Zulassungsschein")
+        self.lack.setPlaceholderText("Farbe")
+        self.bj.setPlaceholderText("Baujahr, z. B. 2015")
+        self.motor.setPlaceholderText("z. B. 2.0 TDI, 110 kW")
+        self.kauf_d = DatumFeld(g("kauf_datum"), True, False, "unbekannt")
+        k_ = db.wert("SELECT SUM(b.betrag) FROM buchungen b JOIN kategorien k ON k.id=b.kategorie_id WHERE b.fahrzeug_id=? AND b.art='ausgabe' AND k.name='Fahrzeug: Kauf'", (id_ or 0,))
+        self.kauf_p = GeldFeld(g("kauf_preis"), f"aus deiner Buchung: {euro(k_)}" if k_ else "Kaufpreis")
+        self.kauf_km = ZahlFeld(g("kauf_km"), "km beim Kauf")
+        self.kauf_b = QCheckBox("Kaufpreis auch als Ausgabe eintragen")
+        self.kauf_b.setToolTip("Nur nötig, wenn der Kauf in deinen Ausgaben aufscheinen soll")
+        self.kauf_b.setVisible(not k_)
+        self.verk_d, self.verk_p = DatumFeld(g("verkauf_datum"), True, False, "unbekannt"), GeldFeld(g("verkauf_preis"), "Verkaufspreis")
         self.felder = QPlainTextEdit("\n".join(f"{k}: {v}" for k, v in json.loads(g("felder") or "[]")))
         self.felder.setPlaceholderText("Je Zeile ein Eintrag, z. B.\nÖlsorte: 5W-30\nReifen: 225/45 R17")
         self.felder.setFixedHeight(92)
         self.notiz = notizfeld(g("notiz"))
         self.archiv = QCheckBox("Verkauft / nicht mehr anzeigen (Daten bleiben erhalten)")
         self.archiv.setChecked(bool(g("archiv")))
-        for t, w in (("Name", self.name), ("Art", self.art), ("Symbol", self.sym), ("Kennzeichen", self.kz), ("Zählt", self.einheit),
-                     ("Tankt", self.sorte), ("Tankvolumen", self.tank), ("Eigene Felder", self.felder), ("Notiz", self.notiz), ("", self.archiv)):
+        for t, w in (("Name", self.name), ("Art", self.art), ("Symbol", self.sym), ("Kennzeichen", _neben(self.kz, self.lack, self.bj)), ("FIN", self.fin), ("Motor", self.motor),
+                     ("Gekauft am", self.kauf_d), ("Kaufpreis", _neben(self.kauf_p, self.kauf_km)), ("", self.kauf_b), ("Zählt und tankt", _neben(self.einheit, self.sorte, self.tank)),
+                     ("Eigene Felder", self.felder), ("Notiz", self.notiz), ("", self.archiv), ("Verkauft am", self.verk_d), ("Verkaufspreis", self.verk_p)):
             self.form.addRow(t, w)
+        self.archiv.toggled.connect(self._verkauft)
+        self._verkauft(self.archiv.isChecked())
         self.fertig()
+
+    def _verkauft(self, an):
+        self.form.setRowVisible(self.verk_d, an)
+        self.form.setRowVisible(self.verk_p, an)
+        if self.isVisible():
+            self.adjustSize()
 
     def _art(self, t):
         s = dict(FAHRZEUGARTEN).get(t)
@@ -620,12 +642,36 @@ class FahrzeugDialog(Dlg):
             return "Bitte einen Namen eingeben."
         if self.db.one("SELECT 1 FROM fahrzeuge WHERE name=? COLLATE NOCASE AND id IS NOT ?", (n, self.id_)):
             return "Diesen Namen gibt es schon."
+        for w, t in ((self.kauf_p, "Der Kaufpreis"), (self.verk_p, "Der Verkaufspreis")):
+            if w.text().strip() and w.cent() is None:
+                return f"{t} ist keine Zahl."
+            if (w.cent() or 0) < 0:
+                return f"{t} darf nicht negativ sein."
+        if self.kauf_km.text().strip() and self.kauf_km.ganz() is None:
+            return "Die km beim Kauf sind keine Zahl."
+        buchen = not self.kauf_b.isHidden() and self.kauf_b.isChecked() and self.kauf_p.cent()
+        weg = self.archiv.isChecked()
         f = [[t.strip() for t in z.split(":", 1)] if ":" in z else [z.strip(), ""] for z in self.felder.toPlainText().splitlines() if z.strip()]
         self.id_ = self.db.save("fahrzeuge", dict(
             name=n, art=self.art.currentText().strip() or None, symbol=self.sym.symbol, farbe=self.sym.farbe, kennzeichen=text(self.kz),
             einheit=self.einheit.currentData(), tank=self.tank.ganz(), sorte=self.sorte.currentData(), felder=json.dumps(f, ensure_ascii=False), notiz=text(self.notiz),
-            archiv=int(self.archiv.isChecked())), self.id_)
+            archiv=int(weg), fin=text(self.fin), lack=text(self.lack), baujahr=text(self.bj), motor=text(self.motor), kauf_datum=self.kauf_d.iso(), kauf_km=self.kauf_km.ganz(),
+            kauf_preis=None if buchen else self.kauf_p.cent(),        # als Buchung steht der Betrag nur dort, nie doppelt
+            verkauf_datum=self.verk_d.iso() if weg else None, verkauf_preis=self.verk_p.cent() if weg else None), self.id_)
+        if buchen:
+            with self.db.con:
+                self.db._save("buchungen", dict(art="ausgabe", datum=self.kauf_d.iso(), betrag=self.kauf_p.cent(), text=f"Kauf {n}", kategorie_id=self.db.kategorie("Fahrzeug: Kauf"),
+                                                fahrzeug_id=self.id_, km=self.kauf_km.ganz(), einmalig=1))
         return None
+
+
+def _neben(*ws):
+    w = QWidget()
+    h = QHBoxLayout(w)
+    h.setContentsMargins(0, 0, 0, 0)
+    for x in ws:
+        h.addWidget(x, 1)
+    return w
 
 
 class ZielDialog(Dlg):
