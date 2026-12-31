@@ -25,7 +25,7 @@ def _bild(pfad, kante=900):
     return r.read()
 
 
-def erzeugen(db, fz, pfad, akzent, kosten=False, fotos=True, kennzeichen=True, notizen=True):
+def erzeugen(db, fz, pfad, akzent, kosten=False, fotos=True, kennzeichen=True, notizen=True, daten=True, fin=False, kaufpreis=False):
     """Schreibt das PDF. Geplantes und Einnahmen (Verkauf …) kommen nicht hinein."""
     f, w, e = db.one("SELECT * FROM fahrzeuge WHERE id=?", (fz,)), R.fahrzeug_werte(db, fz), html.escape
     d = QTextDocument()
@@ -35,7 +35,15 @@ def erzeugen(db, fz, pfad, akzent, kosten=False, fotos=True, kennzeichen=True, n
     grau, km = "#6b7280", f["einheit"]
     h = [f"<h1 style='color:{akzent}'>{e(f['name'])}</h1>",
          f"<p style='color:{grau}'>Service-Mappe, Stand {datum(date.today().isoformat())}" + (f" · Kennzeichen {e(f['kennzeichen'])}" if kennzeichen and f["kennzeichen"] else "") + "</p>"]
-    daten = [("Aktueller Stand", f"{zahl(w['km'])} {km}")] if w["km"] else []
+    zeigen, daten = daten, [("Aktueller Stand", f"{zahl(w['km'])} {km}")] if w["km"] else []
+    if zeigen:
+        daten = [(a, b) for a, b in (("Baujahr", f["baujahr"]), ("Farbe", f["lack"]), ("Motor", f["motor"])) if b] + daten
+    if fin and f["fin"]:
+        daten.append(("FIN", f["fin"]))
+    if f["kauf_datum"] and zeigen:
+        daten.append(("Gekauft am", datum(f["kauf_datum"]) + (f" mit {zahl(f['kauf_km'])} {km}" if f["kauf_km"] is not None else "")))
+    if kaufpreis and R.kaufpreis(db, fz)[0]:
+        daten.append(("Kaufpreis", euro(R.kaufpreis(db, fz)[0])))
     if w["verbrauch"]:
         daten.append(("Durchschnittsverbrauch", f"{zahl(w['verbrauch'], 1)} l/100 km" if km == "km" else f"{zahl(w['verbrauch'] / 100, 2)} l/h"))
     daten += [(a, b) for a, b in json.loads(f["felder"] or "[]") if b]
@@ -98,7 +106,7 @@ class MappenDialog(Dlg):
         self.db, self.fz = db, fz
         self.aussen.addWidget(label("Alle eingetragenen Reparaturen und Services mit Datum, km-Stand und Teilen. Praktisch beim Verkauf oder für die Werkstatt.", umbruch=True))
         self.q = {}
-        for k, t, an in (("fotos", "Fotos mitnehmen", True), ("notizen", "Notizen mitnehmen", True), ("kosten", "Preise zeigen", False), ("kennzeichen", "Kennzeichen zeigen", True)):
+        for k, t, an in (("fotos", "Fotos mitnehmen", True), ("notizen", "Notizen mitnehmen", True), ("kosten", "Preise zeigen", False), ("daten", "Fahrzeugdaten zeigen (Baujahr, Farbe, Motor, Kaufdatum)", True), ("kennzeichen", "Kennzeichen zeigen", True), ("fin", "FIN zeigen", False), ("kaufpreis", "Kaufpreis zeigen", False)):
             self.q[k] = QCheckBox(t)
             self.q[k].setChecked(an)
             self.aussen.addWidget(self.q[k])

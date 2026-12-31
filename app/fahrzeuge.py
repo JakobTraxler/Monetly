@@ -1,4 +1,5 @@
 """Bereich Fahrzeuge: Kacheln aller Fahrzeuge und die Detailseite mit Reitern."""
+import html
 import json
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from . import dialoge_geld as DG
 from . import icons
 from . import rechnen as R
 from . import theme as T
+from .ansicht import AnsichtDialog
 from .core import REPARATURARTEN, datum, euro, zahl
 from .linien import Linien
 from .widgets import (BLAU, DATEIFILTER, GRAU, GRUEN, ROT, Diagramm, Fortschritt, Kennzahl, Liste, Seite, fragen, karte, knopf, label, leeren,
@@ -21,6 +23,7 @@ from .widgets import (BLAU, DATEIFILTER, GRAU, GRUEN, ROT, Diagramm, Fortschritt
 
 REP = "Reparaturen/Service/Sonstiges"
 FILTER = [("alle", "Alle"), ("reparatur", "Reparaturen"), ("service", "Service"), ("sonstiges", "Sonstiges"), ("offen", "Geplant / in Arbeit"), ("ohne", "Ohne Datum")]
+DATEIEN = [("alle", "Alle"), ("rep", "Reparaturen & Service"), ("tanken", "Tankbelege"), ("papiere", "Fahrzeugpapiere"), ("andere", "Andere")]
 STUFE = {"faellig": (ROT, "überfällig"), "bald": ("#d97706", "bald fällig"), "ok": (GRUEN, "in Ordnung"), "": (GRAU, "")}
 
 
@@ -36,6 +39,7 @@ class Fahrzeuge(Seite):
                                 ("Andere Ausgabe (Zubehör, Gebühren …)", "ausgaben", lambda: main.neue_buchung("ausgabe", self._vorgabe())),
                                 ("Fixkosten (Versicherung, ÖAMTC …)", "wiederholen", lambda: main.dialog(DG.FixDialog(self, self.db, fahrzeug=self.fz))),
                                 ("Wechselkennzeichen / gemeinsame Kosten", "tauschen", lambda: main.dialog(DF.GruppeDialog(self, self.db))),
+                                ("Geschätzter Verkaufspreis", "verlauf", self._wert),
                                 ("Fahrzeug", "auto", lambda: main.dialog(D.FahrzeugDialog(self, self.db)))])
         self.kopf.addWidget(self.b_neu)
         self.b_bearb = knopf("Bearbeiten", lambda: main.dialog(D.FahrzeugDialog(self, self.db, self.fz)), "stift")
@@ -59,6 +63,36 @@ class Fahrzeuge(Seite):
     def _vorgabe(self):
         fz = self.fz or self.db.wert("SELECT fahrzeug_id FROM tankungen ORDER BY id DESC LIMIT 1") or self.db.wert("SELECT id FROM fahrzeuge WHERE archiv=0")
         return dict(art="ausgabe", fahrzeug_id=fz)
+
+    def _wert(self):
+        f = self._vorgabe()["fahrzeug_id"]
+        self.main.dialog(DF.WertDialog(self, self.db, f)) if f else self.main.dialog(D.FahrzeugDialog(self, self.db))
+
+    def _wert_zeigen(self, r, w):
+        """Karte „Wert und Wertverlust“. Fehlt etwas, steht dabei, was noch gebraucht wird."""
+        x, e = R.wertverlust(self.db, r["id"]), r["einheit"]
+        self.f_wert.setVisible(x["kauf"] is not None or x["wert"] is not None)
+        z = []
+        if x["kauf"] is not None:
+            z.append(f"Gekauft um <b>{euro(x['kauf'])}</b>" + (f" am {datum(r['kauf_datum'])}" if r["kauf_datum"] else "") + (f" mit {zahl(r['kauf_km'])} {e}" if r["kauf_km"] is not None else ""))
+        if x["wert"] is not None:
+            z.append((f"Verkauft um <b>{euro(x['wert'])}</b>" if x["verkauft"] else f"Geschätzt <b>{euro(x['wert'])}</b> wert") + (f", Stand {datum(x['stand'])}" if x["stand"] and not x["verkauft"] else
+                                                                                                                       f" am {datum(x['stand'])}" if x["stand"] else ""))
+        if x["verlust"] is not None:
+            v = x["verlust"]
+            t = f"{'Wertverlust' if v >= 0 else 'Gewinn'} <b style='color:{T.c(ROT if v > 0 else GRUEN)}'>{euro(abs(v))}</b>"
+            if x["jahr"] is not None and v > 0:
+                t += f", das sind {euro(x['jahr'])} im Jahr"
+            if x["je_km"] is not None and v > 0:
+                t += f" und {zahl(x['je_km'], 2)} € pro {e}"
+            z.append(t)
+            if x["je_km"] is not None and w["betrieb_km"]:
+                z.append(f"Mit Sprit, Wartung und Reparaturen zusammen <b>{zahl(w['betrieb_km'] + x['je_km'], 2)} €</b> pro {e}")
+        elif x["wert"] is None:
+            z.append("Trage ein, was es heute etwa wert ist, dann siehst du den Wertverlust.")
+        else:
+            z.append("Trage unter „Bearbeiten“ den Kaufpreis ein, dann siehst du den Wertverlust.")
+        self.l_wert.setText("<br>".join(z))
 
     def _rep(self, art):
         f = self._vorgabe()["fahrzeug_id"]
@@ -93,8 +127,21 @@ class Fahrzeuge(Seite):
         v.addLayout(h)
         self.erkl = label("", "hint", True)
         v.addWidget(self.erkl)
-        self.felder = label("", "infoText", True)
-        v.addWidget(self.felder)
+        h = QHBoxLayout()
+        self.f_wert, vv = karte("Wert und Wertverlust", "verlauf")
+        self.l_wert = label("", umbruch=True)
+        vv.addWidget(self.l_wert)
+        hh = QHBoxLayout()
+        hh.addWidget(knopf("Wert aktualisieren …", self._wert))
+        hh.addStretch()
+        vv.addLayout(hh)
+        h.addWidget(self.f_wert, 1, Qt.AlignTop)
+        self.f_felder, vv = karte("Fahrzeugdaten", "auto")
+        self.felder = label("", umbruch=True)
+        self.felder.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        vv.addWidget(self.felder)
+        h.addWidget(self.f_felder, 1, Qt.AlignTop)
+        v.addLayout(h)
         v.addStretch()
         self.reiter.addTab(rollflaeche(w), "Übersicht")
         self.l_tank = Liste(c, "tanken", [("datum", "Datum", 105), ("wo", "Tankstelle", 200), ("km", "km-Stand", 95), ("gef", "Gefahren", 90), ("liter", "Liter", 80),
@@ -147,7 +194,18 @@ class Fahrzeuge(Seite):
         h = QHBoxLayout()
         h.addWidget(knopf("Datei hinzufügen …", self._datei_neu, "plus"))
         h.addWidget(knopf("Service-Mappe als PDF …", self._mappe, "export"))
-        h.addWidget(label("Zulassung, Kaufvertrag, Polizze und alle Fotos aus Reparaturen", "hint"))
+        h.addWidget(label("Zulassung, Kaufvertrag, Polizze und alles, was du bei Reparaturen und Tankungen anhängst", "hint"))
+        h.addStretch()
+        v.addLayout(h)
+        h = QHBoxLayout()
+        self.dchips, self.dfilter = {}, "alle"
+        for k, t in DATEIEN:
+            b = QPushButton(t.replace("&", "&&"))
+            b.setObjectName("filterChip")
+            b.setCheckable(True)
+            b.clicked.connect(lambda _=0, k=k: self._dfiltern(k))
+            self.dchips[k] = b
+            h.addWidget(b)
         h.addStretch()
         v.addLayout(h)
         self.l_dat = QListWidget()
@@ -157,7 +215,7 @@ class Fahrzeuge(Seite):
         self.l_dat.setResizeMode(QListWidget.Adjust)
         self.l_dat.setMovement(QListWidget.Static)
         self.l_dat.setWordWrap(True)
-        self.l_dat.itemDoubleClicked.connect(lambda it: QDesktopServices.openUrl(QUrl.fromLocalFile(it.data(Qt.UserRole)[1])))
+        self.l_dat.itemDoubleClicked.connect(self._ansehen)
         self.l_dat.setContextMenuPolicy(Qt.CustomContextMenu)
         self.l_dat.customContextMenuRequested.connect(self._dateimenue)
         v.addWidget(self.l_dat, 1)
@@ -263,7 +321,8 @@ class Fahrzeuge(Seite):
         k["km"].setzen(f"{zahl(w['km'])} {e}" if w["km"] else "–", sub=f"{zahl(w['gefahren'])} {e} seit {datum(w['start_datum'])}" if w["gefahren"] else " ")
         k["verbrauch"].setzen(self._verbrauch(w["verbrauch"], e), sub=f"Bester Wert {zahl(w['bester'] / teiler, 2)}" if w["bester"] else " ")
         k["betrieb"].setzen(f"{zahl(w['betrieb_km'], 2)} €" if w["betrieb_km"] else "–", sub="Sprit, Wartung, Reparaturen …", titel=f"Kosten pro {e}")
-        k["gesamt"].setzen(euro(w["gesamt"]), ROT, f"inklusive Kauf, {euro(w['gemeinsam'])} Anteil an gemeinsamen" if w["gemeinsam"] else "inklusive Kauf")
+        k["gesamt"].setzen(euro(w["gesamt"]), ROT, ", ".join(["inklusive Kauf" if any(x["name"] == "Fahrzeug: Kauf" for x in w["kategorien"]) else "ohne Kaufpreis"]
+                                                              + ([f"{euro(w['gemeinsam'])} Anteil an gemeinsamen"] if w["gemeinsam"] else [])))
         k["sprit"].setzen(euro(w["sprit"]), sub=f"{w['tankungen']} × getankt, Ø {zahl(w['preis'], 3)} €/l" if w["preis"] else " ")
         k["letzter"].setzen(self._verbrauch(w["letzter"], e), sub=" ")
         k["s100"].setzen(f"{zahl(w['sprit100'] / 100 / teiler, 2)} €" if w["sprit100"] else "–", sub=" ", titel=f"Sprit pro {je}")
@@ -292,9 +351,11 @@ class Fahrzeuge(Seite):
         if w["unklar"]:
             ex.append(f"{euro(w['unklar'])} ohne Datum und {e}-Stand")
         self.erkl.setText(f"In „Kosten pro {e}“ nicht enthalten: {' und '.join(ex)}, dazu Anschaffungen wie der Kauf." if ex else "")
-        fe = [f"<b>{a}:</b> {b}" for a, b in json.loads(r["felder"] or "[]")] + ([r["notiz"].replace("\n", "<br>")] if r["notiz"] else [])
+        self._wert_zeigen(r, w)
+        fe = [f"<b>{a}:</b> {html.escape(str(b))}" for a, b in (("FIN", r["fin"]), ("Kennzeichen", r["kennzeichen"]), ("Farbe", r["lack"]), ("Baujahr", r["baujahr"]), ("Motor", r["motor"])) if b]
+        fe += [f"<b>{a}:</b> {b}" for a, b in json.loads(r["felder"] or "[]")] + ([r["notiz"].replace("\n", "<br>")] if r["notiz"] else [])
         self.felder.setText("<br>".join(fe))
-        self.felder.setVisible(bool(fe))
+        self.f_felder.setVisible(bool(fe))
         # Tanken
         self.l_tank.fuellen([(x["id"], dict(
             datum=(datum(x["datum"]), x["datum"] or ""), wo=" ".join(y for y in (x["betreiber"], x["ort"]) if y), km=(zahl(x["km"]), x["km"]),
@@ -304,15 +365,37 @@ class Fahrzeuge(Seite):
             k100=(zahl(x["kosten100"] / 100 / teiler, 2) if x["kosten100"] else "", x["kosten100"] or 0), land=x["land"], notiz=x["notiz"])) for x in t])
         self.s_tank.setText(f"{len(t)} Tankungen · {zahl(w['liter'], 2)} l · {euro(w['sprit'])}" + ("  ·  ◐ = nicht voll" if any(not x["voll"] for x in t) else ""))
         self._rep_liste()
-        # Unterlagen
+        self._dateien()
+
+    # ------------------------------------------------------------ Unterlagen
+    def _dfiltern(self, k):
+        self.dfilter = k
+        self._dateien()
+
+    def _dateien(self):
+        fz, zaehl = self.fz, dict.fromkeys(self.dchips, 0)
         self.l_dat.clear()
-        for x in self.db.all("""SELECT d.*, COALESCE(r.name, b.text) zu FROM dateien d LEFT JOIN buchungen b ON b.id=d.buchung_id LEFT JOIN reparaturen r ON r.id=d.reparatur_id
+        for x in self.db.all("""SELECT d.*, COALESCE(r.name, b.text) zu, CASE WHEN d.reparatur_id IS NOT NULL OR b.reparatur_id IS NOT NULL THEN 'rep'
+                WHEN d.buchung_id IS NULL THEN 'papiere' WHEN d.buchung_id IN (SELECT buchung_id FROM tankungen) THEN 'tanken' ELSE 'andere' END sorte FROM dateien d LEFT JOIN buchungen b ON b.id=d.buchung_id LEFT JOIN reparaturen r ON r.id=d.reparatur_id
                 WHERE d.fahrzeug_id=? OR b.fahrzeug_id=? OR r.fahrzeug_id=? ORDER BY d.id DESC""", (fz, fz, fz)):
+            zaehl["alle"] += 1
+            zaehl[x["sorte"]] += 1
+            if self.dfilter not in ("alle", x["sorte"]):
+                continue
             p = self.db.datei_pfad(x)
             it = QListWidgetItem(vorschau(p, 100), Path(x["name"]).stem[:24] + (f"\n{x['zu'][:24]}" if x["zu"] else ""))
             it.setToolTip(x["name"] + (f"\n{x['zu']}" if x["zu"] else ""))
             it.setData(Qt.UserRole, (x["id"], str(p)))
             self.l_dat.addItem(it)
+        for k, t in DATEIEN:
+            b = self.dchips[k]
+            b.setChecked(k == self.dfilter)
+            b.setText((f"{t}  {zaehl[k]}" if zaehl[k] else t).replace("&", "&&"))
+            b.setVisible(k in ("alle", self.dfilter) or bool(zaehl[k]))
+
+    def _ansehen(self, it):
+        alle = [self.l_dat.item(i) for i in range(self.l_dat.count())]
+        AnsichtDialog(self, [(x.toolTip().replace("\n", "  ·  "), x.data(Qt.UserRole)[1]) for x in alle], alle.index(it)).exec()
 
     # ------------------------------------------------------------ Aktionen
     def _tankmenue(self, m, ids):
@@ -472,7 +555,11 @@ class Fahrzeuge(Seite):
             return
         i, p = it.data(Qt.UserRole)
         m = QMenu(self)
-        m.addAction("Öffnen", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(p)))
+        m.addAction("Groß ansehen", lambda: self._ansehen(it))
+        m.addAction("Mit dem üblichen Programm öffnen", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(p)))
+        r = self.db.one("SELECT buchung_id, reparatur_id FROM dateien WHERE id=?", (i,))
+        if r["reparatur_id"] or r["buchung_id"]:
+            m.addAction("Zugehörigen Eintrag öffnen …", lambda: self.main.go(("reparatur", r["reparatur_id"]) if r["reparatur_id"] else ("buchung", r["buchung_id"])))
         m.addAction("Löschen …", lambda: self._datei_weg(i, it.toolTip()))
         m.exec(self.l_dat.viewport().mapToGlobal(pos))
 

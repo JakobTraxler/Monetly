@@ -13,7 +13,7 @@ import uuid
 from datetime import date
 from pathlib import Path
 
-VERSION = "0.2.2"
+VERSION = "0.3.0"
 APP_TITLE = "Monetly"
 ASSETS = Path(__file__).parent / "assets"
 MONATE = ["Jänner", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November",
@@ -213,6 +213,21 @@ CREATE INDEX i_buch_bank ON buchungen(bank_id);
 CREATE INDEX i_buch_wert ON buchungen(wert_id);
 """
 
+SCHRITT_4 = """
+ALTER TABLE fahrzeuge ADD COLUMN fin TEXT;
+ALTER TABLE fahrzeuge ADD COLUMN lack TEXT;
+ALTER TABLE fahrzeuge ADD COLUMN baujahr TEXT;
+ALTER TABLE fahrzeuge ADD COLUMN motor TEXT;
+ALTER TABLE fahrzeuge ADD COLUMN kauf_datum TEXT;
+ALTER TABLE fahrzeuge ADD COLUMN kauf_preis INTEGER;
+ALTER TABLE fahrzeuge ADD COLUMN kauf_km INTEGER;
+ALTER TABLE fahrzeuge ADD COLUMN verkauf_datum TEXT;
+ALTER TABLE fahrzeuge ADD COLUMN verkauf_preis INTEGER;
+ALTER TABLE fahrzeuge ADD COLUMN im_vermoegen INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE fahrzeug_werte(fahrzeug_id INTEGER NOT NULL REFERENCES fahrzeuge(id) ON DELETE CASCADE, datum TEXT NOT NULL,
+  wert INTEGER NOT NULL, PRIMARY KEY(fahrzeug_id, datum));
+"""
+
 # Neue Schritte nur HINTEN anhängen, bestehende nie ändern: user_version = Anzahl erledigter Schritte.
 MIGRATIONEN = ["""
 CREATE TABLE konten(id INTEGER PRIMARY KEY, name TEXT NOT NULL, symbol TEXT, farbe TEXT, start INTEGER NOT NULL DEFAULT 0,
@@ -249,7 +264,7 @@ CREATE TABLE verlauf(datum TEXT PRIMARY KEY, konten INTEGER NOT NULL, papiere IN
 CREATE INDEX i_buch_datum ON buchungen(datum);
 CREATE INDEX i_buch_fz ON buchungen(fahrzeug_id);
 CREATE INDEX i_tank_fz ON tankungen(fahrzeug_id, km);
-""", _schritt_2, SCHRITT_3]
+""", _schritt_2, SCHRITT_3, SCHRITT_4]
 
 # Vermögenswerte: art → (Bezeichnung, Symbol, Farbe, hat Stückzahl und Kurs)
 WERTARTEN = {"aktie": ("Aktie", "verlauf", "#2563eb", True), "etf": ("ETF / Fonds", "diagramm", "#7c3aed", True),

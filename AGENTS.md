@@ -40,6 +40,7 @@ Vor dem ersten Schritt lesen: diese Datei, [docs/KONZEPT.md](docs/KONZEPT.md) (w
 ## 5. Bedienung und Aussehen
 - Sprache: Deutsch (Österreich, „Jänner“), per Du, kurze Sätze, keine Fachwörter. Keine Emojis, stattdessen Symbole aus `app/icons.py`.
 - Jeder Bereich gleich: Titel, ein Knopf „+ Neu ▾“, Filter und Suche, Liste, Summenzeile. Doppelklick öffnet, Rechtsklick zeigt alles Weitere.
+- Jeder Bereich außer den Einstellungen kann ausgeblendet sein. Ist „Nur planen“ an (`main.nur_plan()`), nichts als fällig melden und nichts buchen.
 - Einstellungen nur für Grundsätzliches, nie für tägliche Arbeit. Import nur über „Importieren …“ unten links.
 - Farben im Code immer als Hell-Töne schreiben. `#E74011` ist der **Platzhalter für die Akzentfarbe**, nicht Orange. `theme.css()` und `theme.c()`
   übersetzen für Akzent und Dunkelmodus. Neue helle Töne in `DARK_MAP` ergänzen.
@@ -57,12 +58,15 @@ Vor dem ersten Schritt lesen: diese Datei, [docs/KONZEPT.md](docs/KONZEPT.md) (w
 | `app/seiten.py`, `app/fahrzeuge.py`, `app/spritseite.py`, `app/einstellungen.py` | die Bereiche |
 | `app/rueckblick.py`, `app/servicemappe.py`, `app/handy.py` | Jahresrückblick und Service-Mappe als PDF, Fotos aus dem Cloud-Ordner |
 | `app/texterkennung.py`, `app/belege.py`, `app/ki.py` | Text aus Fotos, Tankbeleg und Tacho deuten, freiwillige lokale KI |
+| `app/plan.py`, `app/leiste.py` | Monatsplan; Seitenleiste bearbeiten, fertige Auswahlen, Startfrage |
+| `app/tabelle.py`, `app/ansicht.py` | Eingabetabelle wie in Excel (`Tabelle`); Vorschau für PDF, Bilder, Text |
+| `app/umzug.py` | Datenordner wechseln |
 | `app/main_window.py` | Fenster, Menü, Aktionen, Start |
 | `app/backup.py`, `app/updater.py`, `app/kurse.py`, `app/sprit.py`, `app/excelimport.py`, `app/finanzimport.py`, `app/bankimport.py`, `app/export.py` | Sicherung, Updates, Kurse, Spritpreise, Import (Auto, Finanzen, Kontoauszug), Export |
 | `app/theme.py`, `app/stil.py`, `app/icons.py` | Farben, Stylesheet, Symbole |
 | `app/bautest.py`, `build_mac.sh` | Prüfung des fertigen Programms, Bau der Mac-App |
 
-- Python ab 3.11, PySide6 (nur Essentials), openpyxl und pi-heif (iPhone-Fotos). Neue Pakete nur nach Absprache.
+- Python ab 3.11, PySide6 (nur Essentials und PySide6-Pdf für die Vorschau), openpyxl und pi-heif (iPhone-Fotos). Neue Pakete nur nach Absprache.
 - **Geld in Cent, Liter in Millilitern, Literpreis in Zehntel-Cent**, immer als `int`. Nie mit `float` summieren. Datum als `JJJJ-MM-TT` oder `NULL`.
 - Rechnen gehört nach `rechnen.py`, nicht in die Oberfläche.
 - Wie Bestände, Verlauf, Mitzahler und gemeinsame Kosten gerechnet werden, steht in docs/KONZEPT.md.

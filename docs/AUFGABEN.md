@@ -1,7 +1,7 @@
 # Aufgaben
 
 Wer etwas übernimmt, trägt sich unter „Wer“ ein und legt einen Zweig an.
-Version 0.2 enthält alles, was bis 30.12.2026 besprochen war.
+Version 0.3 enthält alles, was bis 31.12.2026 besprochen war.
 
 ## Offen
 | Was | Einzelheiten | Wer |
@@ -13,4 +13,5 @@ Version 0.2 enthält alles, was bis 30.12.2026 besprochen war.
 ## Später
 | Was | Einzelheiten | Stand |
 |---|---|---|
+| PDF-Kontoauszug von Trade Republic | nur, falls der CSV-Export nicht reicht; bräuchte `pypdf` und einen geschwärzten Auszug zum Testen | zurückgestellt |
 | Preise einzelner Tankstellen | die E-Control erlaubt anderen Programmen den Abruf nicht; nur mit einer freigegebenen Quelle | zurückgestellt |

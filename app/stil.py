@@ -15,7 +15,9 @@ QLabel { background: transparent; }
 #brand { font-size: 18px; font-weight: 700; color: #E74011; padding: 4px 8px; }
 #brandSub { color: #9ca3af; font-size: 11px; padding: 0 8px 10px 8px; }
 #nav { background: transparent; border: none; outline: 0; }
-#nav::item { padding: 7px 10px; margin: 1px 6px; border-radius: 8px; color: #374151; }
+QPushButton#leise { background: transparent; border: none; color: #6b7280; padding: 4px 8px; font-size: 12px; }
+QPushButton#leise:hover { background: #f3f4f6; border-radius: 8px; color: #111827; }
+#nav::item { padding: 6px 10px; margin: 1px 6px; border-radius: 8px; color: #374151; }
 #nav::item:hover { background: #f3f4f6; }
 #nav::item:selected { background: #fff1ea; color: #c2410c; font-weight: 600; }
 
@@ -264,7 +266,7 @@ def checkbox_palette(app):
         p = dark_palette()
         for group in (QPalette.Active, QPalette.Inactive, QPalette.Disabled):
             p.setColor(group, QPalette.Window, QColor("#a8b0bd"))
-        for cls in ("QCheckBox", "QRadioButton"):
+        for cls in ("QCheckBox", "QRadioButton", "QListView", "QTableView"):
             app.setPalette(p, cls)
 
 

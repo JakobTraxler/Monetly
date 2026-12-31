@@ -1,69 +1,16 @@
 """Eingabefenster für Reparaturen/Service, gemeinsame Kosten (Wechselkennzeichen) und Intervalle."""
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QHeaderView, QLineEdit, QMenu, QTableWidget, QTableWidgetItem, QToolButton, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QHeaderView, QLineEdit, QMenu, QSpinBox, QTableWidget, QTableWidgetItem, QToolButton, QWidget)
 
 from . import rechnen as R
 from .core import REPARATURARTEN, cent_lesen, datum, euro, zahl, zahl_lesen
 from .dialoge import notizfeld, text
+from .tabelle import Tabelle
 from .widgets import DateienFeld, DatumFeld, Dlg, GeldFeld, SymbolFeld, ZahlFeld, auswahl, icons, knopf, label, liste_aus
 
 STATUS = {"fertig": "Fertig", "arbeit": "In Arbeit", "geplant": "Geplant"}
 KATEGORIE = {"reparatur": "Fahrzeug: Reparatur", "service": "Fahrzeug: Wartung", "sonstiges": "Fahrzeug: Zubehör"}
 SPALTEN = [("Teil oder Arbeit", 0), ("Menge", 62), ("Preis", 84), ("Wieder nach km", 112), ("oder Monaten", 104), ("Teilenummer", 116), ("Händler", 110)]
-
-
-class Tabelle(QTableWidget):
-    """Kleine Eingabetabelle: Unten ist immer eine leere Zeile, Entf löscht den Inhalt der markierten Zeilen."""
-
-    def __init__(self, spalten, zeilen, hoehe=170):
-        super().__init__(0, len(spalten))
-        self.setHorizontalHeaderLabels([t for t, _b in spalten])
-        self.verticalHeader().hide()
-        self.verticalHeader().setDefaultSectionSize(32)
-        self.setMinimumHeight(hoehe)
-        self.setEditTriggers(QTableWidget.AllEditTriggers)
-        for i, (_t, b) in enumerate(spalten):
-            if b:
-                self.setColumnWidth(i, b)
-            else:
-                self.horizontalHeader().setSectionResizeMode(i, QHeaderView.Stretch)
-        self._baut = False
-        self.setzen(zeilen)
-        self.itemChanged.connect(self._nachher)
-
-    def setzen(self, zeilen):
-        self._baut = True
-        self.setRowCount(0)
-        for z in list(zeilen) + [[""] * self.columnCount()]:
-            self._dazu(z)
-        self._baut = False
-
-    def _dazu(self, z):
-        r = self.rowCount()
-        self.insertRow(r)
-        for s, w in enumerate(z):
-            self.setItem(r, s, QTableWidgetItem(str(w or "")))
-
-    def _nachher(self, *_):
-        if not self._baut and any(self.zeile(self.rowCount() - 1)):
-            self._baut = True
-            self._dazu([""] * self.columnCount())
-            self._baut = False
-
-    def zeile(self, r):
-        return [(self.item(r, s).text().strip() if self.item(r, s) else "") for s in range(self.columnCount())]
-
-    def werte(self):
-        return [z for z in (self.zeile(r) for r in range(self.rowCount())) if any(z)]
-
-    def keyPressEvent(self, e):
-        if e.key() == Qt.Key_Delete and self.state() != QTableWidget.EditingState:
-            for r in sorted({i.row() for i in self.selectedIndexes()}, reverse=True):
-                if r < self.rowCount() - 1:
-                    self.removeRow(r)
-            self.itemChanged.emit(self.item(self.rowCount() - 1, 0))
-        else:
-            super().keyPressEvent(e)
 
 
 def _z(n):
@@ -269,6 +216,63 @@ class ReparaturDialog(Dlg):
             self.db.buchung_loeschen(weg)
         self.id_ = i
         self.dateien.uebernehmen(i)
+        return None
+
+
+class WertDialog(Dlg):
+    """Geschätzter Verkaufspreis mit Datum; auf Wunsch aus den Preisen ähnlicher Fahrzeuge vorgeschlagen."""
+
+    def __init__(self, parent, db, fz):
+        f = db.one("SELECT * FROM fahrzeuge WHERE id=?", (fz,))
+        super().__init__(parent, f"Geschätzter Verkaufspreis: {f['name']}", "verlauf", "#0891b2", breite=560)
+        self.db, self.fz = db, fz
+        w = R.fahrzeug_wert(db, fz)
+        self.wert, self.datum = GeldFeld(w[0] if w else None), DatumFeld()
+        self.form.addRow("Heute etwa wert", self.wert)
+        self.form.addRow("Stand", self.datum)
+        self.preise = QLineEdit()
+        self.preise.setPlaceholderText("z. B. 7.900; 8.500; 8.200")
+        self.ab = QSpinBox()
+        self.ab.setRange(0, 50)
+        self.ab.setSuffix(" % Abschlag")
+        self.ab.setToolTip("Inserate sind meist etwas teurer als der Preis, der am Ende bezahlt wird")
+        self.b_nehmen = knopf("", self._nehmen)
+        self.b_nehmen.setAutoDefault(False)
+        self.form.addRow("Ähnliche Inserate", self.preise)
+        self.form.addRow("", ReparaturDialog._neben(self.ab, self.b_nehmen))
+        self.aussen.addWidget(label("Als Hilfe: Schau z. B. auf willhaben nach gleichem Modell, Baujahr und km und trage ein paar Preise ein, getrennt mit Strichpunkt. Monetly schlägt den "
+                                    "mittleren Preis vor.", "hint", True))
+        self.verm = QCheckBox("Zum Vermögen zählen")
+        self.verm.setChecked(bool(f["im_vermoegen"]))
+        self.form.addRow("", self.verm)
+        self.preise.textChanged.connect(self._zeigen)
+        self.ab.valueChanged.connect(self._zeigen)
+        self._zeigen()
+        self.fertig()
+
+    def _vorschlag(self):
+        p = [c for c in (cent_lesen(x) for x in self.preise.text().split(";")) if c and c > 0]
+        return R.aus_vergleich(p, self.ab.value()) if p else None
+
+    def _zeigen(self, *_):
+        v = self._vorschlag()
+        self.b_nehmen.setEnabled(v is not None)
+        self.b_nehmen.setText(f"{euro(v)} übernehmen" if v is not None else "Vorschlag")
+
+    def _nehmen(self):
+        self.wert.setText(euro(self._vorschlag()))
+
+    def speichern(self):
+        if self.wert.text().strip() and self.wert.cent() is None:
+            return "Der Wert ist keine Zahl."
+        if self.wert.cent() is None and not R.fahrzeug_wert(self.db, self.fz):
+            return "Bitte einen Wert eingeben."
+        if (self.wert.cent() or 0) < 0:
+            return "Der Wert darf nicht negativ sein."
+        with self.db.con:
+            if self.wert.cent() is not None:
+                self.db.con.execute("INSERT OR REPLACE INTO fahrzeug_werte VALUES(?,?,?)", (self.fz, self.datum.iso(), self.wert.cent()))
+            self.db._save("fahrzeuge", dict(im_vermoegen=int(self.verm.isChecked())), self.fz)
         return None
 
 

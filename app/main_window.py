@@ -12,25 +12,26 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHB
 from . import dialoge as D
 from . import dialoge_fahrzeug as DF
 from . import dialoge_geld as DG
-from . import handy, icons, ki, kurse, sprit, stil
+from . import handy, icons, ki, kurse, leiste, sprit, stil, umzug
 from . import rechnen as R
 from . import theme as T
 from .backup import BackupManager
 from .core import APP_TITLE, ASSETS, STRG, VERSION, Config, Database
 from .einstellungen import Einstellungen
 from .fahrzeuge import Fahrzeuge
+from .plan import Monatsplan
 from .seiten import Buchungen, Dokumente, Einkommen, Fixkosten, Sparen, Uebersicht, Vermoegen
 from .spritseite import Spritpreise
 from .updater import Updater
 from .widgets import fragen, knopf, liste_aus
 
 # (Schlüssel, Name, Farbe) – #E74011 steht für die Akzentfarbe
-NAV = [("uebersicht", "Übersicht", "#E74011"), ("buchungen", "Buchungen", "#2563eb"), ("einkommen", "Einkommen", "#16a34a"), ("fixkosten", "Fixkosten", "#db2777"),
+NAV = [("uebersicht", "Übersicht", "#E74011"), ("plan", "Monatsplan", "#0f766e"), ("buchungen", "Buchungen", "#2563eb"), ("einkommen", "Einkommen", "#16a34a"), ("fixkosten", "Fixkosten", "#db2777"),
        ("vermoegen", "Vermögen", "#7c3aed"), ("sparen", "Sparen & Budgets", "#d97706"), ("fahrzeuge", "Fahrzeuge", "#0891b2"), ("sprit", "Spritpreise", "#b45309"), ("dokumente", "Dokumente", "#0f766e"),
        ("einstellungen", "Einstellungen", "#6b7280")]
 GRUPPEN = {"uebersicht": "", "buchungen": "GELD", "vermoegen": "VERMÖGEN", "fahrzeuge": "FAHRZEUGE", "dokumente": "ABLAGE", "einstellungen": ""}
-SYMBOLE = {"einkommen": "gehalt", "fixkosten": "wiederholen", "vermoegen": "verlauf", "sparen": "sparschwein", "fahrzeuge": "auto", "sprit": "zapfsaeule"}
-SEITEN = dict(uebersicht=Uebersicht, buchungen=Buchungen, einkommen=Einkommen, fixkosten=Fixkosten, vermoegen=Vermoegen, sparen=Sparen, fahrzeuge=Fahrzeuge, sprit=Spritpreise,
+SYMBOLE = {"plan": "tabelle", "einkommen": "gehalt", "fixkosten": "wiederholen", "vermoegen": "verlauf", "sparen": "sparschwein", "fahrzeuge": "auto", "sprit": "zapfsaeule"}
+SEITEN = dict(uebersicht=Uebersicht, plan=Monatsplan, buchungen=Buchungen, einkommen=Einkommen, fixkosten=Fixkosten, vermoegen=Vermoegen, sparen=Sparen, fahrzeuge=Fahrzeuge, sprit=Spritpreise,
               dokumente=Dokumente, einstellungen=Einstellungen)
 
 
@@ -54,6 +55,7 @@ class MainWindow(QMainWindow):
 
     def nach_start(self):
         """Alles, was nach dem Anzeigen im Hintergrund laufen darf (in Tests nicht aufgerufen)."""
+        QTimer.singleShot(200, self._willkommen)
         QTimer.singleShot(1500, self._auto_sicherung)
         QTimer.singleShot(2500, self.updater.beim_start)
         QTimer.singleShot(400, self._automatisch)
@@ -63,8 +65,24 @@ class MainWindow(QMainWindow):
         self._stunde.timeout.connect(lambda: (self._automatisch(), self.kurse_laden(False), self.sprit_laden(False)))
         self._stunde.start(3600 * 1000)
 
+    def nur_plan(self):
+        """Nur Monatsplan: keine fälligen Zahlungen, nichts wird gebucht."""
+        return bool(self.config.get("nur_plan"))
+
+    def _willkommen(self):
+        """Beim allerersten Start einmal fragen, wofür Monetly da sein soll."""
+        if self.config.get("auswahl_gefragt") or self.backup.has_data():
+            return
+        self.config.set("auswahl_gefragt", True)
+        d = leiste.StartDialog(self)
+        if d.exec() and d.wahl and d.wahl != "alles":
+            leiste.anwenden(self.config, d.wahl, NAV)
+            self.aussehen()
+
     def _automatisch(self):
         """Nur Einträge, bei denen „Automatisch buchen“ angehakt ist."""
+        if self.nur_plan():
+            return
         f = R.automatisch_buchen(self.db)
         if f:
             namen = list(dict.fromkeys(n for n, _d in f))
@@ -74,7 +92,10 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ Aufbau
     def _bauen(self):
         jahr = self.jahr_wahl.currentData() if hasattr(self, "jahr_wahl") else date.today().year
-        jetzt = self.jetzt if hasattr(self, "jetzt") else "uebersicht"
+        reihe, aus = leiste.ordnung(self.config, NAV), self.config.get("nav_aus") or []
+        jetzt = self.jetzt if hasattr(self, "jetzt") else None
+        if jetzt is None or jetzt in aus:
+            jetzt = next(k for k in reihe if k not in aus)
         icons.BILDER = self.db.data_dir / "symbole"
         side = QFrame()
         side.setObjectName("sidebar")
@@ -114,24 +135,36 @@ class MainWindow(QMainWindow):
         self.nav.setObjectName("nav")
         self.nav.setIconSize(QSize(20, 20))
         self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.nav.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.nav.customContextMenuRequested.connect(self._navmenue)
         sl.addWidget(self.nav, 1)
+        self.bearb, self.seite_l = None, sl
         self.b_update = knopf("", self._update_klick, "import", "primary")
         self.b_update.hide()
         sl.addWidget(self.b_update)
+        self.unten = []
         for t, s, fn, tip in (("  Suchen", "suche", self.suchen, f"Überall suchen ({STRG}+K)"), ("  Importieren …", "import", self.importieren, "Kontoauszug, Auto-Kosten- oder Finanz-Excel übernehmen"),
                               ("  Exportieren …", "export", self.exportieren, "Alle Daten als Excel-Datei")):
-            sl.addWidget(knopf(t, fn, s, tip=tip))
+            self.unten.append(knopf(t, fn, s, tip=tip))
+            sl.addWidget(self.unten[-1])
         v = QLabel(f"Version {VERSION}")
         v.setObjectName("brandSub")
-        sl.addWidget(v)
+        self.b_bearb = knopf("Bearbeiten", self.leiste_bearbeiten, "stift", "leise", "Seitenleiste bearbeiten: Bereiche ein- und ausblenden und ordnen")
+        h = QHBoxLayout()
+        h.addWidget(v, 1)
+        h.addWidget(self.b_bearb)
+        sl.addLayout(h)
         self.stapel = QStackedWidget()
         self.stapel.setObjectName("content")
-        self.seiten, self.zeilen, aus = {}, {}, self.config.get("nav_aus") or []
-        for k, n, _c in NAV:
+        self.seiten, self.zeilen, namen = {}, {}, {k: n for k, n, _c in NAV}
+        for k in namen:
             self.seiten[k] = SEITEN[k](self)
             self.seiten[k].faerben()
             self.stapel.addWidget(self.seiten[k])
-            if GRUPPEN.get(k):
+        eigene = reihe != list(namen)           # selbst geordnet: ohne Zwischenüberschriften
+        for k in reihe:
+            n = namen[k]
+            if GRUPPEN.get(k) and not eigene:
                 it = QListWidgetItem(GRUPPEN[k])
                 it.setFlags(Qt.NoItemFlags)
                 f = QFont(self.font())
@@ -161,6 +194,48 @@ class MainWindow(QMainWindow):
         self.nav.setCurrentRow(self.zeilen[jetzt])
         self._sicher_tip()
         self._update_knopf()
+
+    # ------------------------------------------------------------ Seitenleiste bearbeiten
+    def leiste_bearbeiten(self):
+        if self.bearb:
+            return
+        self.bearb = leiste.Bearbeiten(self, self._leiste_fertig, self._leiste_zu)
+        self.seite_l.insertWidget(self.seite_l.indexOf(self.nav), self.bearb, 1)
+        for w in (self.nav, self.b_bearb, *self.unten):
+            w.hide()
+
+    def _leiste_zu(self):
+        if self.bearb:
+            self.bearb.hide()
+            self.bearb.deleteLater()
+            self.bearb = None
+        for w in (self.nav, self.b_bearb, *self.unten):
+            w.show()
+
+    def _leiste_fertig(self):
+        plante = self.nur_plan()
+        self.bearb.speichern()
+        n = len(R.faellige(self.db)) if plante and not self.nur_plan() else 0
+        if n and fragen(self, "Fällige Zahlungen", f"In der Zwischenzeit sind {n} Termine für Gehalt, Fixkosten und Sparraten vergangen.\n\nSollen sie übersprungen werden? Sonst kannst du "
+                        "sie unter „Fixkosten“ nachtragen.", "Überspringen"):
+            R.neu_beginnen(self.db)
+        self.aussehen()
+
+    def _navmenue(self, pos):
+        it = self.nav.itemAt(pos)
+        k = it.data(Qt.UserRole) if it else None
+        m = QMenu(self)
+        if k and k != leiste.FEST:
+            m.addAction(f"„{it.text().strip()}“ ausblenden".replace("&", "&&"), lambda: self._ausblenden(k))
+        if k:
+            m.addAction("Symbol und Farbe ändern …", lambda: self.seiten["einstellungen"]._nav_symbol(k))
+        m.addAction("Seitenleiste bearbeiten …", self.leiste_bearbeiten)
+        m.exec(self.nav.viewport().mapToGlobal(pos))
+
+    def _ausblenden(self, k):
+        self.config.set("nav_aus", [*(self.config.get("nav_aus") or []), k])
+        self.statusBar().showMessage("Ausgeblendet. Mit „Bearbeiten“ in der Seitenleiste holst du es wieder.", 8000)
+        self.aussehen()
 
     @staticmethod
     def _gruppe(k):
@@ -195,6 +270,12 @@ class MainWindow(QMainWindow):
             self.jetzt = k
             self.stapel.setCurrentWidget(self.seiten[k])
             self.refresh()
+
+    def daten_wechseln(self, ordner):
+        """Mit den Daten in einem anderen Ordner weiterarbeiten (siehe umzug.py)."""
+        umzug.umstellen(self.db, self.config, ordner)
+        self.statusBar().showMessage(f"Daten: {self.db.data_dir}")
+        self.aussehen()
 
     def go(self, ziel):
         """Zu einem Bereich springen: 'fixkosten' oder (Bereich, Zusatz)."""
@@ -624,13 +705,42 @@ def app_vorbereiten(argv=None):
     return app
 
 
+def daten_erreichbar(config):
+    """Fehlt der gewohnte Datenordner (z. B. Platte abgesteckt), nachfragen statt still leer anzufangen. → False = beenden"""
+    while umzug.fehlt(config):
+        b = QMessageBox(QMessageBox.Warning, "Deine Daten sind nicht erreichbar", f"Der Datenordner fehlt gerade:\n{config.get('data_dir')}\n\nLiegt er auf einer externen Platte oder in "
+                        "einem Cloud-Ordner? Dann verbinde sie und versuche es nochmal.")
+        nochmal, anderer = b.addButton("Nochmal versuchen", QMessageBox.AcceptRole), b.addButton("Anderen Ordner wählen …", QMessageBox.ActionRole)
+        leer, aus = b.addButton("Leer neu anfangen", QMessageBox.DestructiveRole), b.addButton("Beenden", QMessageBox.RejectRole)
+        b.setDefaultButton(nochmal)
+        b.setEscapeButton(aus)
+        b.exec()
+        k = b.clickedButton()
+        if k is aus:
+            return False
+        if k is leer:
+            return True
+        if k is anderer:
+            p = QFileDialog.getExistingDirectory(None, "Ordner mit deinen Monetly-Daten")
+            p = next((x for x in (Path(p), Path(p) / "Monetly-Daten", Path(p) / "Daten") if (x / "daten.db").is_file()), None) if p else None
+            if p:
+                config.set("data_dir", str(p))
+                config.set("daten_ort", str(p))
+            else:
+                QMessageBox.information(None, "Monetly", "In diesem Ordner sind keine Monetly-Daten (gesucht wird „daten.db“).")
+    return True
+
+
 def run():
     app = app_vorbereiten()
     sys.excepthook = _absturz
     config = Config()
     stil_setzen(app, config)
+    if not daten_erreichbar(config):
+        return 0
     try:
         db = Database(config.get("data_dir"))
+        config.set("daten_ort", config.get("data_dir"))
     except Exception as e:  # noqa: BLE001
         QMessageBox.critical(None, "Monetly", f"Die Daten lassen sich nicht öffnen:\n\n{e}\n\nOrdner: {config.get('data_dir')}")
         return 1

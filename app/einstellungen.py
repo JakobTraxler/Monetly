@@ -8,11 +8,11 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox,
                                QMessageBox, QProgressBar, QTabWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget)
 
 from . import dialoge as D
-from . import handy, icons, ki
+from . import handy, icons, ki, umzug
 from . import theme as T
 from .changelog import VERSIONEN
 from .core import VERSION, euro
-from .widgets import Liste, OrdnenDialog, Seite, SymbolDialog, farbpunkt, fragen, karte, knopf, label, leeren, neu_knopf, rollflaeche
+from .widgets import Liste, Seite, SymbolDialog, farbpunkt, fragen, karte, knopf, label, leeren, neu_knopf, rollflaeche
 
 
 class Einstellungen(Seite):
@@ -57,11 +57,11 @@ class Einstellungen(Seite):
         k.addWidget(self.modus)
         v.addWidget(f)
         f, k = karte("Menü")
-        k.addWidget(label("Klick auf einen Bereich ändert Symbol und Farbe. Nicht benötigte Bereiche kannst du ausblenden.", "hint", True))
+        k.addWidget(label("Klick auf einen Bereich ändert Symbol und Farbe. Ein- und ausblenden und ordnen kannst du alles mit „Bearbeiten“ links in der Seitenleiste.", "hint", True))
         self.g_nav = QGridLayout()
         k.addLayout(self.g_nav)
         h = QHBoxLayout()
-        h.addWidget(knopf("Bereiche ein- und ausblenden …", self._bereiche, "spalten"))
+        h.addWidget(knopf("Seitenleiste bearbeiten …", self.main.leiste_bearbeiten, "stift"))
         h.addWidget(knopf("Menü zurücksetzen", self._nav_standard))
         h.addStretch()
         k.addLayout(h)
@@ -174,18 +174,9 @@ class Einstellungen(Seite):
             self.main.aussehen()
 
     def _nav_standard(self):
-        for k in ("nav", "nav_aus"):
+        for k in ("nav", "nav_aus", "nav_reihe"):
             self.main.config.set(k, None)
         self.main.aussehen()
-
-    def _bereiche(self):
-        alle = [(k, n) for k, n, _c in self.main.NAV]
-        aus = self.main.config.get("nav_aus") or []
-        fest = ("uebersicht", "einstellungen")
-        n = OrdnenDialog.fragen(self, "Bereiche im Menü", alle, [k for k, _n in alle if k not in aus], [k for k, _n in alle], fest)
-        if n:
-            self.main.config.set("nav_aus", [k for k, _t in alle if k not in n and k not in fest])
-            self.main.aussehen()
 
     # ------------------------------------------------------------ Kategorien
     def _kategorien(self, v):
@@ -249,13 +240,56 @@ class Einstellungen(Seite):
         f, k = karte("Datenordner")
         self.l_daten = label("", umbruch=True)
         k.addWidget(self.l_daten)
-        k.addWidget(knopf("Ordner öffnen", lambda: self._ordner(self.db.data_dir), "ordner"), 0, Qt.AlignLeft)
+        h = QHBoxLayout()
+        h.addWidget(knopf("Ordner öffnen", lambda: self._ordner(self.db.data_dir), "ordner"))
+        h.addWidget(knopf("Anderer Ordner …", self._daten_ordner))
+        h.addStretch()
+        k.addLayout(h)
+        k.addWidget(label("Beim Wechseln kopiert Monetly alles in den neuen Ordner. Der alte bleibt stehen, bis du ihn selbst löschst.", "hint", True))
         v.addWidget(f)
         v.addStretch()
 
     def _ordner(self, p):
         Path(p).mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
+
+    def _daten_ordner(self):
+        p = QFileDialog.getExistingDirectory(self, "Neuer Ordner für deine Daten", str(self.db.data_dir.parent))
+        if p:
+            self.daten_nach(p)
+
+    def daten_nach(self, p):
+        """Datenordner wechseln: vorhandene Monetly-Daten öffnen oder die jetzigen dorthin kopieren. → True, wenn umgestellt wurde"""
+        main, alt = self.main, self.db.data_dir
+        try:
+            ziel, art = umzug.ziel_pruefen(p, alt, main.backup.dir)
+        except (umzug.UmzugFehler, OSError) as e:
+            QMessageBox.warning(self, "Ordner nicht geeignet", str(e))
+            return False
+        wolke = ("\n\nAchtung, das ist ein Cloud-Ordner: Ist Monetly auf zwei Computern gleichzeitig offen, können Daten verloren gehen. Für die Cloud ist der Ordner für Sicherungen besser."
+                 if umzug.in_wolke(ziel) else "")
+        if art == "vorhanden":
+            text, ja = f"In diesem Ordner sind schon Monetly-Daten:\n{ziel}\n\nSollen sie geöffnet werden? Deine jetzigen Daten bleiben unverändert im alten Ordner.", "Diese Daten öffnen"
+        else:
+            text, ja = f"Alle Daten, Belege und Fotos kommen nach:\n{ziel}\n\nVorher wird eine Sicherung gemacht. Der alte Ordner bleibt stehen.", "Dorthin wechseln"
+        if not fragen(self, "Datenordner wechseln", text + wolke, ja):
+            return False
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        fehler = None
+        try:
+            if main.backup.has_data():
+                main.backup.run()
+            if art == "leer":
+                umzug.kopieren(self.db, ziel)
+            main.daten_wechseln(ziel)
+        except Exception as e:  # noqa: BLE001 – hier darf nichts verloren gehen, der alte Ordner bleibt in Verwendung
+            fehler = str(e)
+        QApplication.restoreOverrideCursor()
+        if fehler:
+            QMessageBox.warning(main, "Datenordner wechseln", f"{fehler}\n\nEs wurde nichts umgestellt, deine Daten liegen weiter hier:\n{main.db.data_dir}")
+            return False
+        QMessageBox.information(main, "Datenordner gewechselt", f"Monetly verwendet jetzt:\n{ziel}\n\nDer alte Ordner ist noch da:\n{alt}")
+        return True
 
     def _backup_ordner(self):
         p = QFileDialog.getExistingDirectory(self, "Ordner für Sicherungen", str(self.main.backup.dir))
