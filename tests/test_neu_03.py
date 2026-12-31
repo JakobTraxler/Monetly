@@ -359,9 +359,19 @@ def test_tabelle_kopieren_einfuegen_loeschen(tabelle):
     t.zeile_neu()
     assert t.zeile(0) == ["", "", ""] and t.rowCount() == 4
     t.zeilen_weg()
-    t.setCurrentCell(0, 1)
+    t._auf(0, 1)
     tippen(t, (Qt.Key_Minus, Qt.ControlModifier))
     assert t.werte() == [["Filter", "12,50", ""]]
+
+
+def test_strg_minus_loescht_immer_nur_eine_zeile(tabelle):
+    t = tabelle
+    t.setzen([["a"], ["b"], ["c"], ["d"]])
+    for rest in (["b", "c", "d"], ["c", "d"]):
+        tippen(t, (Qt.Key_Minus, Qt.ControlModifier))                      # Strg bleibt gedrückt
+        assert [z[0] for z in t.werte()] == rest and len(t.selectedIndexes()) == 1
+    tippen(t, (Qt.Key_Return, Qt.ShiftModifier), Qt.Key_Down, (Qt.Key_Tab, Qt.ShiftModifier))
+    assert len(t.selectedIndexes()) == 1
 
 
 def test_enter_in_teileliste_speichert_nicht_das_fenster(fenster, auto_id):

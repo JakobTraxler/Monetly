@@ -171,6 +171,7 @@ QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSp
     border: none; }
 
 /* Tabellen */
+QTableView::indicator:unchecked, QListView::indicator:unchecked { width: 13px; height: 13px; border: 1px solid #9ca3af; border-radius: 2px; background: white; }
 QTableWidget, QTableView { background: white; border: 1px solid #eceef2; border-radius: 12px; gridline-color: #f1f2f4;
     selection-background-color: #fff1ea; selection-color: #1f2937; }
 QTableWidget::item { padding: 0 8px; border-bottom: 1px solid #f3f4f6; }
@@ -266,7 +267,7 @@ def checkbox_palette(app):
         p = dark_palette()
         for group in (QPalette.Active, QPalette.Inactive, QPalette.Disabled):
             p.setColor(group, QPalette.Window, QColor("#a8b0bd"))
-        for cls in ("QCheckBox", "QRadioButton", "QListView", "QTableView"):
+        for cls in ("QCheckBox", "QRadioButton"):
             app.setPalette(p, cls)
 
 

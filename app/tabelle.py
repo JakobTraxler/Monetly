@@ -64,7 +64,7 @@ class Tabelle(QTableWidget):
         for z in list(zeilen) + [[""] * self.columnCount()]:
             self._dazu(z)
         self._baut = False
-        self.setCurrentCell(0, 0)
+        self._auf(0, 0)
 
     def _dazu(self, z, r=None):
         r = self.rowCount() if r is None else r
@@ -86,6 +86,10 @@ class Tabelle(QTableWidget):
 
     def werte(self):
         return [z for z in (self.zeile(r) for r in range(self.rowCount())) if any(z)]
+
+    def _auf(self, r, s):
+        """Genau eine Zelle wählen. Sonst würde bei gedrückter Strg- oder Umschalttaste die alte Markierung bleiben."""
+        self.setCurrentCell(r, s, QItemSelectionModel.ClearAndSelect)
 
     def _still(self):
         self._baut = True
@@ -113,7 +117,7 @@ class Tabelle(QTableWidget):
             while 0 <= i < self.rowCount() * n and i % n in self.fest:
                 i += -1 if zurueck else 1
             if 0 <= i < self.rowCount() * n:
-                self.setCurrentCell(*divmod(i, n))
+                self._auf(*divmod(i, n))
             return
         if taste in PFEILE:
             dr, ds = PFEILE[taste]
@@ -121,7 +125,7 @@ class Tabelle(QTableWidget):
         else:
             r, s = r + (-1 if zurueck else 1), self.start
         self.start = max(0, min(s, n - 1))
-        self.setCurrentCell(max(0, min(r, self.rowCount() - 1)), self.start)
+        self._auf(max(0, min(r, self.rowCount() - 1)), self.start)
 
     def keyPressEvent(self, e):
         k, m = e.key(), e.modifiers()
@@ -163,7 +167,7 @@ class Tabelle(QTableWidget):
         self._still()
         self._dazu([""] * self.columnCount(), r)
         self._gemeldet()
-        self.setCurrentCell(r, 0)
+        self._auf(r, 0)
 
     def zeilen_weg(self):
         s = max(0, self.currentColumn())
@@ -175,7 +179,7 @@ class Tabelle(QTableWidget):
         if not self.rowCount():
             self._dazu([""] * self.columnCount())
         self._gemeldet()
-        self.setCurrentCell(min(weg[-1], self.rowCount() - 1), s)
+        self._auf(min(weg[-1], self.rowCount() - 1), s)
 
     def kopieren(self):
         i = self.selectedIndexes()
