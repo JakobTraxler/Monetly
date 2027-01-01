@@ -117,6 +117,23 @@ def ki_lauf(ausgabe):
     return 0 if ok else 1
 
 
+def tankkarte_pruefen(pfad):
+    """Erfundene Abrechnung als PDF schreiben und wieder einlesen: Kann das fertige Programm Text aus PDFs lesen?"""
+    from PySide6.QtGui import QFont, QPageLayout, QPainter, QPdfWriter
+    from . import tankimport
+    w = QPdfWriter(str(pfad))
+    w.setPageOrientation(QPageLayout.Landscape)
+    p = QPainter(w)
+    p.setFont(QFont("Jost", 7))
+    for i, z in enumerate(("Datum KM Stand Bezogen von Produkt Menge Preis Rabatt Netto MwSt Brutto", "04.03.2026 50100 TS MUSTERSTADT, TESTWEG 1 N Diesel 40,00 LTR 1,500 -0,0250 59,00 20 11,80 70,80",
+                           "20.03.2026 50900 TS BEISPIELDORF, HAUPTSTR. 22 N Diesel 50,00 LTR 1,600 -0,0250 78,75 20 15,75 94,50", "Gesamt 165,30")):
+        p.drawText(100, 400 + i * 300, z)
+    p.end()
+    d = tankimport.lesen(pfad)
+    assert [(t["km"], t["betrag"], t["rabatt"]) for t in d["tankungen"]] == [(50100, 7080, 120), (50900, 9450, 150)] and d["summe_passt"], d
+    return len(d["tankungen"])
+
+
 def lauf(ausgabe):
     zeilen, ok = [], True
     try:
@@ -150,6 +167,7 @@ def lauf(ausgabe):
             zeilen.append(f"PDF-Vorschau: {a.doc.pageCount()} Seite(n)")
             assert a.s.currentWidget() is a.pdf and a.doc.pageCount()
             a.leeren()
+            zeilen.append(f"Tankkarten-Abrechnung als PDF: {tankkarte_pruefen(Path(tmp) / 't.pdf')} Tankungen")
             from . import umzug
             n = umzug.kopieren(db, Path(tmp) / "Zweiter Ordner")
             umzug.umstellen(db, c, Path(tmp) / "Zweiter Ordner")
