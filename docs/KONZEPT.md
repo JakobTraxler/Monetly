@@ -49,6 +49,7 @@ statt leer anzufangen.
 | Datum | Entscheidung | Warum |
 |---|---|---|
 | 30.12.2026 | Eigenes Programm am PC, kein Handy-Programm | Handyfotos kommen später über einen Ordner in der Cloud |
+| 01.01.2027 | Gemeinsamer Ordner `todo/`: „Bau das in die nächste Version ein“ trägt ein, „Baue die nächste Version“ arbeitet alles ab und veröffentlicht | beide KIs sollen gleich arbeiten, ohne die Chats der anderen zu kennen |
 | 31.12.2026 | Monatsplan als eigener Bereich, „Nur planen“ und fertige Auswahlen für die Seitenleiste | wer nur Gehalt und Fixkosten oder nur das Auto will, soll vom Rest nichts sehen |
 | 31.12.2026 | Neues Paket PySide6-Pdf | Vorschau für PDFs, rund 3 MB |
 | 30.12.2026 | KI ist immer freiwillig: kein Download ohne Klick, läuft im Hintergrund; die KI von Quittly darf mitbenutzt werden | war verwirrend; spart 4 bis 8 GB |

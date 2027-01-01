@@ -4,7 +4,7 @@ Monetly ist eine private Finanz-App für Windows und Mac: Einnahmen, Ausgaben, F
 Jakob und ein Kollege arbeiten daran, jeder mit seiner eigenen KI. **Die KIs kennen die Chats der anderen nicht. Was alle
 wissen müssen, steht hier oder in `docs/`.**
 
-Vor dem ersten Schritt lesen: diese Datei, [docs/KONZEPT.md](docs/KONZEPT.md) (was und warum), [docs/AUFGABEN.md](docs/AUFGABEN.md) (was als Nächstes).
+Vor dem ersten Schritt lesen: diese Datei, [docs/KONZEPT.md](docs/KONZEPT.md) (was und warum), [todo/README.md](todo/README.md) (was in die nächste Version kommt).
 
 ## 1. Private Daten
 - Dieses Repository ist **öffentlich**. Nie hinein: echte Beträge, Gehälter, Belege, Kontoauszüge, Kennzeichen, Excel-Dateien, Datenbanken,
@@ -14,16 +14,24 @@ Vor dem ersten Schritt lesen: diese Datei, [docs/KONZEPT.md](docs/KONZEPT.md) (w
 - `tests/test_repo.py` und `.gitignore` sichern das ab. Nicht aufweichen.
 
 ## 2. Zusammenarbeit
-1. Vor jeder Arbeit `git pull` und in `docs/AUFGABEN.md` sowie den offenen Issues und Pull Requests nachsehen, ob jemand schon dran ist.
+1. Vor jeder Arbeit `git pull` und in `docs/AUFGABEN.md` sowie den offenen Issues und Pull Requests nachsehen, ob jemand schon dran ist, ebenso in `todo/`.
 2. Eigener Zweig pro Aufgabe: `jakob/…` oder `<name>/…`. Nie direkt auf `main`, nie `--force` auf `main`.
-3. Kleine Pull Requests mit einem Thema. Der andere schaut drüber, bevor zusammengeführt wird.
+3. Kleine Pull Requests mit einem Thema. Der andere schaut drüber, bevor zusammengeführt wird. Ausnahmen: reine Einträge in `todo/` und
+   „Baue die nächste Version“ (Abschnitt 3).
 4. Nur ändern, was zur Aufgabe gehört. Fällt dir etwas anderes auf: in `docs/AUFGABEN.md` eintragen oder nachfragen.
 5. Entscheidungen, die beide betreffen, in `docs/KONZEPT.md` festhalten (Datum, was, warum).
 6. Commit-Texte auf Deutsch, in einem Satz, aus Sicht des Benutzers: „Tanken: Kč-Belege werden umgerechnet“.
 
 ## 3. Bevor du etwas baust
+**Der To-do-Ordner `todo/` gilt für beide KIs. Zwei Sätze, egal ob von Jakob oder Simon** (genauer Ablauf in [todo/README.md](todo/README.md)):
+
+| Der Mensch sagt | Das tust du |
+|---|---|
+| „Bau das in die nächste Version ein“ | Nur als Datei in `todo/` eintragen und nach `main` bringen. Noch nichts bauen. |
+| „Baue die nächste Version“ | Alles in `todo/` abarbeiten, testen, `VERSION` erhöhen und auf GitHub veröffentlichen. Der Satz ist die Freigabe dafür. |
+
 - **Erst besprechen, dann bauen.** Ideen und „was hältst du von …“ sind kein Auftrag. Gebaut wird, wenn der Mensch es sagt.
-- Eine neue Version (`VERSION`) wird nur erhöht, wenn der Mensch das Veröffentlichen freigibt: Auf `main` löst das sofort ein Release aus,
+- Eine neue Version (`VERSION`) wird nur erhöht, wenn der Mensch das Veröffentlichen freigibt („Baue die nächste Version“ oder ausdrücklich): Auf `main` löst das sofort ein Release aus,
   das sich alle installierten Programme herunterladen.
 
 ## 4. Grundregeln der App
