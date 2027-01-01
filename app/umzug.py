@@ -14,6 +14,22 @@ def in_wolke(p):
     return any(w in teil.lower() for teil in Path(p).parts for w in WOLKEN)
 
 
+def ist_monetly(ordner):
+    """Liegt in diesem Ordner eine Monetly-Datenbank? Quittly nennt seine auch „daten.db“. Es wird nur gelesen."""
+    p = Path(ordner) / "daten.db"
+    if not p.is_file():
+        return False
+    con = None
+    try:
+        con = sqlite3.connect(f"{p.resolve().as_uri()}?mode=ro", uri=True)
+        return con.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('buchungen','tankungen','fixkosten')").fetchone()[0] == 3
+    except sqlite3.Error:
+        return False
+    finally:
+        if con is not None:
+            con.close()
+
+
 def _in(a, b):
     """Liegt a in b (oder ist es derselbe Ordner)?"""
     a, b = Path(a).resolve(), Path(b).resolve()
@@ -26,6 +42,8 @@ def ziel_pruefen(gewaehlt, daten, sicherungen):
     if (p / "daten.db").is_file():
         if _in(p, daten) and _in(daten, p):
             raise UmzugFehler("Das ist schon der jetzige Datenordner.")
+        if not ist_monetly(p):
+            raise UmzugFehler("In diesem Ordner liegen keine lesbaren Monetly-Daten, sondern vermutlich die eines anderen Programms wie Quittly. Bitte einen anderen Ordner wählen.")
         return p, "vorhanden"
     if p.is_dir() and any(x.name not in (".DS_Store", "desktop.ini", "Thumbs.db") for x in p.iterdir()):
         p = p / "Monetly-Daten"
@@ -33,6 +51,8 @@ def ziel_pruefen(gewaehlt, daten, sicherungen):
             return ziel_pruefen(p, daten, sicherungen)
         if p.is_dir() and any(p.iterdir()):
             raise UmzugFehler(f"Im Ordner „{p}“ liegt schon etwas anderes. Bitte wähle einen leeren Ordner.")
+    if any((x / "daten.db").is_file() and not ist_monetly(x) for x in p.resolve().parents):
+        raise UmzugFehler("Dieser Ordner liegt im Datenordner eines anderen Programms, zum Beispiel von Quittly. Bitte einen anderen Ordner wählen.")
     if _in(p, daten):
         raise UmzugFehler("Der neue Ordner darf nicht im jetzigen Datenordner liegen.")
     if _in(p, sicherungen) or _in(sicherungen, p):
