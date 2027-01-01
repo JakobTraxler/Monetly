@@ -79,3 +79,4 @@ statt leer anzufangen.
 | 30.12.2026 | Kontoauszug nur als CSV, Excel, CAMT oder OFX, nicht als PDF | aus PDFs lassen sich Beträge nicht zuverlässig zuordnen |
 | 01.01.2027 | Tankkarten-Abrechnungen als PDF, CSV oder Excel, für alle Anbieter gleich und ohne KI | Tankungen lassen sich nachrechnen, darum geht hier auch PDF zuverlässig |
 | 01.01.2027 | Von der Firma bezahlte Tankungen zählen beim Fahrzeug, aber mit 0 € in den eigenen Finanzen | Verbrauch stimmt, Ausgaben auch |
+| 01.01.2027 | Jede begonnene Änderung wird sofort als Entwurf hochgeladen, nicht nur ganze Versionen | der Wechsel des Datenordners wurde von beiden KIs gleichzeitig gebaut |
