@@ -35,6 +35,6 @@ Alle Zahlen in den Bildern sind erfunden. Kurse stammen von Yahoo Finance (ohne 
 Spritpreise: [Spritpreisverlauf (spritpreisverlauf.at)](https://spritpreisverlauf.at/spritpreis-report), Datenbasis E-Control, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/deed.de).
 
 ## Mitarbeiten
-Regeln für Menschen und KI-Assistenten: [AGENTS.md](AGENTS.md) · [Konzept](docs/KONZEPT.md) · [Aufgaben](docs/AUFGABEN.md)
+Regeln für Menschen und KI-Assistenten: [AGENTS.md](AGENTS.md) · [Konzept](docs/KONZEPT.md) · [To-do für die nächste Version](todo/README.md) · [Aufgaben](docs/AUFGABEN.md)
 
 Lizenz: GPL-3.0, Schrift Jost: SIL OFL.

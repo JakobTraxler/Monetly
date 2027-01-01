@@ -1,5 +1,7 @@
 # Aufgaben
 
+Ideen, offene Prüfungen und Zurückgestelltes. Was fix in die nächste Version kommt, steht in [todo/](../todo/README.md).
+
 Wer etwas übernimmt, trägt sich unter „Wer“ ein und legt einen Zweig an.
 Version 0.3 enthält alles, was bis 31.12.2026 besprochen war.
 
