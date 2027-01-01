@@ -722,7 +722,7 @@ def daten_erreichbar(config):
             return True
         if k is anderer:
             p = QFileDialog.getExistingDirectory(None, "Ordner mit deinen Monetly-Daten")
-            p = next((x for x in (Path(p), Path(p) / "Monetly-Daten", Path(p) / "Daten") if (x / "daten.db").is_file()), None) if p else None
+            p = next((x for x in (Path(p), Path(p) / "Monetly-Daten", Path(p) / "Daten") if umzug.ist_monetly(x)), None) if p else None
             if p:
                 config.set("data_dir", str(p))
                 config.set("daten_ort", str(p))

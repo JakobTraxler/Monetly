@@ -350,3 +350,22 @@ def test_ki_antwort_wird_geprueft():
     u = dict(was="ausgabe", kategorie=None, text="Muster", zweck="Rechnung AT12 3456 7890 1234 5678 Nr 99887766")
     assert "3456" not in B.ki_text(u) and "99887766" not in B.ki_text(u)
     assert B.fuer_ki([u, dict(u), dict(u, kategorie=("Sprit", "ausgabe")), dict(u, was="kauf")]) == {"ausgabe": [B.ki_text(u)]}
+
+
+def test_datenordner_nie_daten_anderer_programme(db, tmp_path):
+    """Quittlys Datenbank heißt auch daten.db. Sie darf weder geöffnet noch verändert werden."""
+    import sqlite3
+
+    from app import umzug
+    fremd = tmp_path / "Quittly"
+    (fremd / "Belege").mkdir(parents=True)
+    con = sqlite3.connect(fremd / "daten.db")
+    con.execute("CREATE TABLE bookings(id)")
+    con.commit()
+    con.close()
+    vorher = (fremd / "daten.db").read_bytes()
+    for p in (fremd, fremd / "Belege"):
+        with pytest.raises(umzug.UmzugFehler):
+            umzug.ziel_pruefen(p, db.data_dir, tmp_path / "sich")
+    assert not umzug.ist_monetly(fremd) and umzug.ist_monetly(db.data_dir)
+    assert (fremd / "daten.db").read_bytes() == vorher and sorted(x.name for x in fremd.iterdir()) == ["Belege", "daten.db"]
