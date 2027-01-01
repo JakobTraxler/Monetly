@@ -826,7 +826,7 @@ class ImportDialog(Dlg):
 
 
 def datei_waehlen(main):
-    f, _ = QFileDialog.getOpenFileName(main, "Excel oder Kontoauszug wählen", "", "Excel und Kontoauszug (*.xlsx *.xlsm *.csv *.xml *.ofx *.pdf);;Alle Dateien (*)")
+    f, _ = QFileDialog.getOpenFileName(main, "Excel, Kontoauszug oder Tankkarten-Abrechnung wählen", "", "Excel, Kontoauszug und Tankkarte (*.xlsx *.xlsm *.csv *.xml *.ofx *.pdf);;Alle Dateien (*)")
     return f
 
 
