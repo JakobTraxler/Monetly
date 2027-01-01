@@ -1,10 +1,12 @@
-"""Eingabefenster für Reparaturen/Service, gemeinsame Kosten (Wechselkennzeichen) und Intervalle."""
+"""Eingabefenster für Reparaturen/Service, gemeinsame Kosten (Wechselkennzeichen), Intervalle und Tankkarten-Abrechnungen."""
+import html
+
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QHeaderView, QLineEdit, QMenu, QSpinBox, QTableWidget, QTableWidgetItem, QToolButton, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QHeaderView, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QSpinBox, QTableWidget, QTableWidgetItem, QToolButton, QWidget)
 
 from . import rechnen as R
 from .core import REPARATURARTEN, cent_lesen, datum, euro, zahl, zahl_lesen
-from .dialoge import notizfeld, text
+from .dialoge import neue_tankkarte, notizfeld, text, zahlmittel, zahlwahl
 from .tabelle import Tabelle
 from .widgets import DateienFeld, DatumFeld, Dlg, GeldFeld, SymbolFeld, ZahlFeld, auswahl, icons, knopf, label, liste_aus
 
@@ -400,3 +402,231 @@ class IntervallDialog(Dlg):
 
 
 __all__ = ["ReparaturDialog", "ZusammenfassenDialog", "GruppeDialog", "IntervallDialog"]
+
+
+class KarteDialog(Dlg):
+    """Eine Tankkarte: wer zahlt, welches Konto dahintersteht und welche Rabatte es gibt."""
+
+    def __init__(self, parent, db, id_=None):
+        r = db.one("SELECT * FROM tankkarten WHERE id=?", (id_,)) if id_ else None
+        super().__init__(parent, "Tankkarte bearbeiten" if id_ else "Neue Tankkarte", "zapfsaeule", "#b45309", 600)
+        self.db, self.id_ = db, id_
+        self.name = QLineEdit(r["name"] if r else "")
+        self.name.setPlaceholderText("z. B. Tankkarte, Firmentankkarte")
+        self.firma = QComboBox()
+        self.firma.addItem("Ich zahle", 0)
+        self.firma.addItem("Firma zahlt", 1)
+        self.firma.setCurrentIndex(r["firma"] if r else 0)
+        self.konto = auswahl(liste_aus(db, "konten", r["konto_id"] if r else None), r["konto_id"] if r else None, "Kein Konto")
+        self.konto.setToolTip("Freiwillig: ein eigenes Konto für die Karte. Die Abbuchung der Abrechnung ist dann eine Umbuchung auf dieses Konto.")
+        self.sym = SymbolFeld(db, (r["symbol"] if r else None) or "zapfsaeule", (r["farbe"] if r else None) or "#b45309")
+        self.archiv = QCheckBox("Nicht mehr verwendet")
+        self.archiv.setChecked(bool(r and r["archiv"]))
+        rab = db.all("SELECT * FROM karten_rabatte WHERE karte_id=? ORDER BY ab, id", (id_,)) if id_ else []
+        self.t = Tabelle([("Cent pro Liter", 130), ("Nur bei Marke", 0), ("Gilt ab", 130)], [[zahl(x["je_liter"] / 10, 1), x["marke"] or "", datum(x["ab"]) if x["ab"] else ""] for x in rab], 130)
+        for t, w in (("Name", self.name), ("Wer zahlt?", self.firma), ("Konto", self.konto), ("Symbol", self.sym), ("Rabatte", self.t), ("", self.archiv)):
+            self.form.addRow(t, w)
+        self.form.setRowVisible(self.archiv, bool(id_))
+        self.info = label("", "hint", True)
+        self.aussen.addWidget(self.info)
+        self.firma.currentIndexChanged.connect(self._sicht)
+        self.fertig()
+        self._sicht()
+
+    def _sicht(self, *_):
+        f = bool(self.firma.currentData())
+        self.form.setRowVisible(self.konto, not f and bool(self.konto.count() > 1))
+        self.info.setText(("Liter, km und Verbrauch zählen beim Fahrzeug. In deinen Ausgaben zählen diese Tankungen mit 0 €. " if f else
+                           "Wird die Abrechnung vom Bankkonto abgebucht, ist das eine Umbuchung auf das Konto der Karte, sonst zählt der Sprit doppelt. ")
+                          + "Rabatte bitte inklusive Steuer, Marke und Datum sind freiwillig." + (" Änderungen gelten für neue Tankungen." if self.id_ else ""))
+        QTimer.singleShot(0, self.adjustSize)
+
+    def speichern(self):
+        from .excelimport import _datum
+        n, rab = self.name.text().strip(), []
+        if not n:
+            return "Bitte einen Namen eingeben."
+        for c, marke, ab in self.t.werte():
+            x = zahl_lesen(c)
+            if x is None or not 0 < x < 100:
+                return f"Rabatt „{c}“: Bitte Cent pro Liter eingeben, zum Beispiel 3 oder 3,5."
+            if ab.strip() and not _datum(ab):
+                return f"„{ab}“ ist kein Datum. Bitte als TT.MM.JJJJ eingeben."
+            rab.append((round(x * 10), marke.strip() or None, _datum(ab)))
+        f = self.firma.currentData()
+        with self.db.con:
+            self.id_ = self.db._save("tankkarten", dict(name=n, firma=f, konto_id=None if f else self.konto.currentData(), symbol=self.sym.symbol, farbe=self.sym.farbe,
+                                                        archiv=int(self.archiv.isChecked())), self.id_)
+            self.db.con.execute("DELETE FROM karten_rabatte WHERE karte_id=?", (self.id_,))
+            for j, m, ab in rab:
+                self.db._save("karten_rabatte", dict(karte_id=self.id_, je_liter=j, marke=m, ab=ab))
+        return None
+
+
+class KartenDialog(Dlg):
+    """Alle Tankkarten. Doppelklick bearbeitet."""
+
+    def __init__(self, parent, db):
+        super().__init__(parent, "Tankkarten und Rabatte", "zapfsaeule", "#b45309", 560)
+        self.db = db
+        self.l = QListWidget()
+        self.l.setMinimumHeight(180)
+        self.l.itemDoubleClicked.connect(lambda it: self._auf(it.data(Qt.UserRole)))
+        self.aussen.addWidget(self.l, 1)
+        h = QHBoxLayout()
+        h.addWidget(knopf("Neue Tankkarte …", lambda: self._auf(None), "plus"))
+        h.addWidget(knopf("Bearbeiten …", lambda: self.l.currentItem() and self._auf(self.l.currentItem().data(Qt.UserRole)), "stift"))
+        h.addStretch()
+        self.aussen.addLayout(h)
+        self.fertig("Fertig")
+        self._fuellen()
+
+    def _auf(self, i):
+        if KarteDialog(self, self.db, i).exec():
+            self._fuellen()
+
+    def _fuellen(self):
+        self.l.clear()
+        for k in self.db.all("SELECT * FROM tankkarten ORDER BY archiv, name COLLATE NOCASE"):
+            rab = [f"{zahl(x['je_liter'] / 10, 1)} Cent/l" + (f" bei {x['marke']}" if x["marke"] else "") for x in self.db.all("SELECT * FROM karten_rabatte WHERE karte_id=? ORDER BY ab, id", (k["id"],))]
+            it = QListWidgetItem(icons.icon(k["symbol"] or "zapfsaeule", k["farbe"] or "#b45309", 18),
+                                 "   ·   ".join([k["name"], "Firma zahlt" if k["firma"] else "Ich zahle"] + rab + (["nicht mehr verwendet"] if k["archiv"] else [])))
+            it.setData(Qt.UserRole, k["id"])
+            self.l.addItem(it)
+        if not self.l.count():
+            it = QListWidgetItem("Noch keine Tankkarte angelegt")
+            it.setFlags(Qt.NoItemFlags)
+            self.l.addItem(it)
+
+    def speichern(self):
+        return None
+
+
+class TankkartenDialog(Dlg):
+    """Abrechnung einer Tankkarte: Fahrzeuge zuordnen, prüfen, übernehmen."""
+    AN, KM, VOLL, WO = 0, 2, 6, 7
+
+    def __init__(self, main, daten):
+        super().__init__(main, "Tankungen übernehmen", "zapfsaeule", "#b45309", 1200)
+        from . import tankimport
+        self.main, self.db, self.X, self.d = main, main.db, tankimport, daten
+        ts, self.zeilen = daten["tankungen"], []
+        for t in ts:
+            t.setdefault("voll", True)
+        self.aussen.addWidget(label(f"<b>{len(ts)} Tankung{'en' if len(ts) > 1 else ''}</b>, {zahl(sum(t['ml'] for t in ts) / 1000, 2)} l, zusammen <b>{euro(sum(t['betrag'] for t in ts))}</b>. "
+                                    + ("Die Summe stimmt mit der Abrechnung überein." if daten["summe_passt"] else "Vergleiche die Summe bitte mit der Abrechnung."), umbruch=True))
+        self.merken = main.config.get("tankkarten") or {}
+        self.fz = {}
+        for g, name in daten["gruppen"].items():
+            c = self.fz[g] = QComboBox()
+            self._autos(g, tankimport.fahrzeug_raten(self.db, daten, g, (self.merken.get(g) or {}).get("fahrzeug")))
+            c.activated.connect(lambda _i, g=g: self._gewaehlt(g))
+            self.form.addRow(name or "Fahrzeug", c)
+        z = next((k for g in daten["gruppen"] if (k := (self.merken.get(g) or {}).get("zahlung"))), None)
+        if not z and len(k := self.db.all("SELECT id FROM tankkarten WHERE archiv=0")) == 1:
+            z = f"t{k[0]['id']}"
+        self.zahlt = zahlwahl(self.db)
+        self.zahlt.setCurrentIndex(max(0, self.zahlt.findData(z)))
+        self.zahlt.activated.connect(lambda _i: neue_tankkarte(self, self.db, self.zahlt))
+        self.form.addRow("Bezahlt mit", self.zahlt)
+        t = self.t = QTableWidget(0, 9)
+        t.setHorizontalHeaderLabels(["Datum", "Fahrzeug", "km-Stand", "Liter", "Preis/l", "Betrag", "Voll", "Tankstelle", "Hinweis"])
+        t.verticalHeader().hide()
+        t.verticalHeader().setDefaultSectionSize(34)
+        t.setShowGrid(False)
+        t.setMinimumHeight(190)
+        for s, b in ((0, 115), (1, 120), (2, 90), (3, 70), (4, 70), (5, 90), (6, 45), (7, 200)):
+            t.setColumnWidth(s, b)
+        t.horizontalHeader().setStretchLastSection(True)
+        self.aussen.addWidget(t, 1)
+        if daten["ausgelassen"]:
+            self.aussen.addWidget(label("Nicht übernommen: " + "; ".join(html.escape(x) for x in daten["ausgelassen"][:6]) + (" …" if len(daten["ausgelassen"]) > 6 else ""), "warnBox", True))
+        self.aussen.addWidget(label("Ob vollgetankt wurde, steht auf keiner Abrechnung. Nimm den Haken bei „Voll“ weg, wenn es nur ein Teil war, sonst stimmt der Verbrauch nicht. "
+                                    "Zahlst du die Abrechnung selbst vom Bankkonto, trage diese Zahlung als Umbuchung ein, sonst zählt der Sprit doppelt. Vorher wird eine Sicherung gemacht.", "hint", True))
+        self.fertig("Übernehmen")
+        self._fuellen()
+
+    def _autos(self, g, wahl):
+        c = self.fz[g]
+        c.clear()
+        c.addItem("Bitte wählen", None)
+        for i, n, s, f in liste_aus(self.db, "fahrzeuge"):
+            c.addItem(icons.icon(s or "auto", f, 16), n, i)
+        c.addItem(icons.icon("plus", "#6b7280", 16), "Neues Fahrzeug …", "neu")
+        c.setCurrentIndex(max(0, c.findData(wahl)))
+
+    def _gewaehlt(self, g):
+        if self.fz[g].currentData() == "neu":
+            from .dialoge import FahrzeugDialog
+            vorher = {x: c.currentData() for x, c in self.fz.items()}
+            vorher[g] = self.db.wert("SELECT MAX(id) FROM fahrzeuge") if FahrzeugDialog(self, self.db).exec() else None
+            for x, w in vorher.items():
+                self._autos(x, w)
+        self._merken()
+        self._fuellen()
+
+    def _merken(self):
+        """Eingaben aus der Tabelle behalten, wenn sie neu gefüllt wird."""
+        for i, t in enumerate(self.zeilen):
+            if t["was"] in ("neu", "ohne"):
+                q = self.d["tankungen"][i]
+                km = zahl_lesen(self.t.item(i, self.KM).text())
+                q.update(km=round(km) if km else None, voll=self.t.item(i, self.VOLL).checkState() == Qt.Checked)
+                q["betreiber"], q["ort"] = self._wo(i, t)
+
+    def _wo(self, i, t):
+        s = self.t.item(i, self.WO).text().strip()
+        return (t["betreiber"], t["ort"]) if s == self._wo_text(t) else self.X.marke_ort(s)
+
+    @staticmethod
+    def _wo_text(t):
+        return " ".join(x for x in (t["betreiber"], t["ort"]) if x)
+
+    def _fuellen(self):
+        t = self.t
+        self.zeilen = self.X.vorschlagen(self.db, self.d["tankungen"], {g: c.currentData() for g, c in self.fz.items()})
+        namen = {r["id"]: r["name"] for r in self.db.all("SELECT id, name FROM fahrzeuge")}
+        t.setRowCount(len(self.zeilen))
+        for i, z in enumerate(self.zeilen):
+            neu = z["was"] in ("neu", "ohne")
+            texte = (datum(z["datum"]), namen.get(z["fahrzeug_id"], "–"), zahl(z["km"]) if z["km"] else "", zahl(z["ml"] / 1000, 2), zahl(z["preis"] / 1000, 3), euro(z["betrag"]), "", self._wo_text(z), z["hinweis"])
+            for s, x in enumerate(texte):
+                it = QTableWidgetItem(x)
+                it.setToolTip(x)
+                it.setFlags(Qt.ItemIsEnabled | (Qt.ItemIsEditable | Qt.ItemIsSelectable if neu and s in (self.KM, self.WO) else Qt.NoItemFlags))
+                if s in (2, 3, 4, 5):
+                    it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                t.setItem(i, s, it)
+            a, v = t.item(i, self.AN), t.item(i, self.VOLL)
+            if z["was"] != "da":
+                a.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
+                a.setCheckState(Qt.Checked if z["was"] in ("anders", "neu") else Qt.Unchecked)
+            if neu:
+                v.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
+                v.setCheckState(Qt.Checked if z["voll"] else Qt.Unchecked)
+
+    def speichern(self):
+        out = []
+        for i, z in enumerate(self.zeilen):
+            an = z["was"] != "da" and self.t.item(i, self.AN).checkState() == Qt.Checked
+            z = dict(z, an=an)
+            if an and z["was"] == "ohne":
+                return f"Tankung vom {datum(z['datum'])}: Bitte oben das Fahrzeug wählen oder die Zeile abhaken."
+            if z["was"] == "neu":
+                km = zahl_lesen(self.t.item(i, self.KM).text())
+                z.update(km=round(km) if km and km > 0 else None, voll=self.t.item(i, self.VOLL).checkState() == Qt.Checked)
+                z["betreiber"], z["ort"] = self._wo(i, z)
+            out.append(z)
+        if not any(z["an"] for z in out):
+            return "Es ist nichts angehakt."
+        wahl = self.zahlt.currentData()
+        try:
+            if self.main.backup.has_data():
+                self.main.backup._safety_backup()
+            n = self.X.uebernehmen(self.db, out, *zahlmittel(self.zahlt))
+        except Exception as e:  # noqa: BLE001
+            return f"Es wurde nichts übernommen: {e}"
+        self.main.config.set("tankkarten", dict(self.merken, **{g: dict(fahrzeug=c.currentData(), zahlung=wahl) for g, c in self.fz.items() if c.currentData()}))
+        offen = sum(z["was"] in ("neu", "ohne") and not z["an"] for z in out)
+        QMessageBox.information(self, "Tankungen übernommen", f"{n['neu']} neu eingetragen, {n['angepasst']} angepasst." + (f"\n{offen} nicht übernommen. Beim nächsten Import der Datei sind sie wieder dabei." if offen else ""))
+        return None

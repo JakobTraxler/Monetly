@@ -27,6 +27,11 @@ def demo(db):
             li, p = round(l_ + (i * 7 % 5) - 2, 2), 1.52 + (i * 5 % 7) / 40
             db.tankung_speichern(dict(fahrzeug_id=f, datum=d.isoformat(), km=km + i * s + (i * 13 % 7) * 9, ml=round(li * 1000), preis=round(p * 1000),
                                       betrag=round(li * p * 100), betreiber=["Turmöl", "OMV", "Eni"][i % 3], ort=["Linz", "Haslach", "Wels"][i % 3], land="AT", konto_id=giro))
+    eigen, firma = db.save("tankkarten", dict(name="Tankkarte", symbol="zapfsaeule", farbe="#b45309")), db.save("tankkarten", dict(name="Firmenkarte", firma=1, symbol="zapfsaeule", farbe="#0891b2"))
+    db.save("karten_rabatte", dict(karte_id=eigen, je_liter=30, marke="Turmöl"))
+    for d, km, li, p, rab, karte in (("2026-12-04", None, 20, 1.6, 0, firma), ("2026-12-13", 97500, 41.2, 1.599, 124, eigen)):
+        db.tankung_speichern(dict(fahrzeug_id=a, datum=d, km=km, ml=round(li * 1000), preis=round(p * 1000), betrag=round(li * p * 100) - rab, rabatt=rab or None, karte_id=karte,
+                                  betreiber="Turmöl", ort="Linz", land="AT"))
     for mo in range(1, 13):
         def b(t, c, kat, art="ausgabe", tag=1, **x):
             db.save("buchungen", dict(art=art, datum=f"2026-{mo:02d}-{tag:02d}", betrag=c, text=t, kategorie_id=k(kat, art) if kat else None, konto_id=giro, **x))
@@ -113,6 +118,15 @@ def demo(db):
         db.run("INSERT INTO fahrzeug_werte VALUES(?,?,?)", (a, d, w_))
 
 
+def tankabrechnung():
+    from app.tankimport import aus_text
+    return aus_text("""Alle Preise netto   Kartennr. 1111222233334444 Fahrzeugnr. 1 Kennzeichen XX-123AB
+Datum KM Stand Bezogen von Produkt Menge Preis Rabatt Netto MwSt Brutto
+04.12.2026 TS MUSTERSTADT, TESTWEG 1 N Diesel 40,00 LTR 1,500 -0,0250 59,00 20 11,80 70,80
+18.12.2026 250500 TS BEISPIELDORF, HAUPTSTR. 22 N Diesel 50,00 LTR 1,600 -0,0250 78,75 20 15,75 94,50
+Gesamt 165,30""")
+
+
 def main(ziel):
     from app.backup import BackupManager
     from app.core import Config, Database
@@ -164,7 +178,7 @@ def main(ziel):
     for n, d in (("tanken", D.TankDialog(w, db, 1)), ("reparatur", DF.ReparaturDialog(w, db, id_=1)), ("gemeinsam", DF.GruppeDialog(w, db, 1)), ("ausgabe", D.BuchungDialog(w, db)),
                  ("gehalt", D.BuchungDialog(w, db, id_=db.wert("SELECT MIN(id) FROM buchungen WHERE art='einnahme'"))), ("fixkosten", DG.FixDialog(w, db, 6)), ("sparrate", DG.FixDialog(w, db, art="sparen")),
                  ("faellig", DG.FaelligDialog(w, db)), ("konto", DG.KontoDialog(w, db)), ("etf", DG.WertDialog(w, db, id_=2)), ("handy", HandyDialog(w)), ("rueckblick", RueckblickDialog(w, 2026)),
-                 ("symbol", SymbolDialog(w, db, "motorrad", "#dc2626"))):
+                 ("symbol", SymbolDialog(w, db, "motorrad", "#dc2626")), ("tankkarte", DF.KarteDialog(w, db, 1)), ("tankkarten", DF.KartenDialog(w, db)), ("tankimport", DF.TankkartenDialog(w, tankabrechnung()))):
         d.show()
         foto(f"fenster-{n}", d)
         d.close()

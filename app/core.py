@@ -13,7 +13,7 @@ import uuid
 from datetime import date
 from pathlib import Path
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 APP_TITLE = "Monetly"
 ASSETS = Path(__file__).parent / "assets"
 MONATE = ["Jänner", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November",
@@ -228,6 +228,29 @@ CREATE TABLE fahrzeug_werte(fahrzeug_id INTEGER NOT NULL REFERENCES fahrzeuge(id
   wert INTEGER NOT NULL, PRIMARY KEY(fahrzeug_id, datum));
 """
 
+SCHRITT_5 = """
+CREATE TABLE tankkarten(id INTEGER PRIMARY KEY, name TEXT NOT NULL, firma INTEGER NOT NULL DEFAULT 0, konto_id INTEGER REFERENCES konten(id) ON DELETE SET NULL,
+  symbol TEXT, farbe TEXT, archiv INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE karten_rabatte(id INTEGER PRIMARY KEY, karte_id INTEGER NOT NULL REFERENCES tankkarten(id) ON DELETE CASCADE, je_liter INTEGER NOT NULL, marke TEXT, ab TEXT);
+CREATE TABLE tankungen_neu(id INTEGER PRIMARY KEY, buchung_id INTEGER NOT NULL UNIQUE REFERENCES buchungen(id) ON DELETE CASCADE,
+  fahrzeug_id INTEGER NOT NULL REFERENCES fahrzeuge(id), km INTEGER, ml INTEGER NOT NULL, preis INTEGER NOT NULL,
+  voll INTEGER NOT NULL DEFAULT 1, ort TEXT, land TEXT, betreiber TEXT, rabatt INTEGER, karte_id INTEGER REFERENCES tankkarten(id) ON DELETE SET NULL);
+INSERT INTO tankungen_neu(id,buchung_id,fahrzeug_id,km,ml,preis,voll,ort,land,betreiber) SELECT id,buchung_id,fahrzeug_id,km,ml,preis,voll,ort,land,betreiber FROM tankungen;
+DROP TABLE tankungen;
+ALTER TABLE tankungen_neu RENAME TO tankungen;
+CREATE INDEX i_tank_fz ON tankungen(fahrzeug_id, km)
+"""
+
+
+def _schritt_5(con):
+    """0.3 → 0.4: Tankkarten mit Rabatten; der km-Stand einer Tankung darf fehlen (dafür muss SQLite die Tabelle neu anlegen)."""
+    n = con.execute("SELECT COUNT(*) FROM tankungen").fetchone()[0]
+    for befehl in SCHRITT_5.split(";"):
+        con.execute(befehl)
+    if con.execute("SELECT COUNT(*) FROM tankungen").fetchone()[0] != n:
+        raise RuntimeError("Die Tankungen ließen sich nicht vollständig übernehmen.")
+
+
 # Neue Schritte nur HINTEN anhängen, bestehende nie ändern: user_version = Anzahl erledigter Schritte.
 MIGRATIONEN = ["""
 CREATE TABLE konten(id INTEGER PRIMARY KEY, name TEXT NOT NULL, symbol TEXT, farbe TEXT, start INTEGER NOT NULL DEFAULT 0,
@@ -264,7 +287,7 @@ CREATE TABLE verlauf(datum TEXT PRIMARY KEY, konten INTEGER NOT NULL, papiere IN
 CREATE INDEX i_buch_datum ON buchungen(datum);
 CREATE INDEX i_buch_fz ON buchungen(fahrzeug_id);
 CREATE INDEX i_tank_fz ON tankungen(fahrzeug_id, km);
-""", _schritt_2, SCHRITT_3, SCHRITT_4]
+""", _schritt_2, SCHRITT_3, SCHRITT_4, _schritt_5]
 
 # Vermögenswerte: art → (Bezeichnung, Symbol, Farbe, hat Stückzahl und Kurs)
 WERTARTEN = {"aktie": ("Aktie", "verlauf", "#2563eb", True), "etf": ("ETF / Fonds", "diagramm", "#7c3aed", True),
@@ -402,22 +425,36 @@ class Database:
 
     # ------------------------------------------------------------ Tanken: Buchung + Tankung gehören zusammen
     def tankung_speichern(self, w, tank_id=None):
-        """w: fahrzeug_id, datum, km, ml, preis, voll, ort, land, betreiber, betrag, konto_id, notiz."""
+        """w: fahrzeug_id, datum, km (oder None), ml, preis (an der Säule), voll, ort, land, betreiber, betrag (bezahlt), rabatt, karte_id, konto_id, notiz."""
         fz = self.one("SELECT name FROM fahrzeuge WHERE id=?", (w["fahrzeug_id"],))
         ort = w.get("betreiber") or w.get("ort")
         b = dict(art="ausgabe", datum=w["datum"], betrag=w["betrag"], text=f"Tanken {fz['name']}" + (f" – {ort}" if ort else ""),
                  fahrzeug_id=w["fahrzeug_id"], km=w["km"], konto_id=w.get("konto_id"), notiz=w.get("notiz"),
                  **{k: w.get(k) for k in ("fremd", "fremd_waehrung", "fremd_kurs")})
-        t = {k: w.get(k) for k in ("fahrzeug_id", "km", "ml", "preis", "ort", "land", "betreiber")}
+        t = {k: w.get(k) for k in ("fahrzeug_id", "km", "ml", "preis", "ort", "land", "betreiber", "rabatt", "karte_id")}
         t["voll"] = int(w.get("voll", 1))
         with self.con:
-            alt = self.one("SELECT buchung_id FROM tankungen WHERE id=?", (tank_id,)) if tank_id else None
+            alt = self.one("SELECT t.buchung_id, t.karte_id, b.konto_id, b.anteil FROM tankungen t JOIN buchungen b ON b.id=t.buchung_id WHERE t.id=?", (tank_id,)) if tank_id else None
+            if alt and alt["karte_id"] and alt["karte_id"] == w.get("karte_id"):
+                b["konto_id"] = alt["konto_id"]     # selbe Karte: bleibt, wie es damals war
+            else:
+                b.update(self.zahlung(w.get("karte_id"), w.get("konto_id"), alt))
             if not alt:
                 b["kategorie_id"] = self.kategorie("Sprit")
             bid = self._save("buchungen", b, alt["buchung_id"] if alt else None)
             t["buchung_id"] = bid
             self._save("tankungen", t, tank_id)
         return bid
+
+    def zahlung(self, karte, konto, alt=None):
+        """Felder der Buchung je nachdem, womit bezahlt wurde. Zahlt die Firma: eigener Anteil 0 und kein Konto. alt: bisherige Tankung samt Buchung"""
+        k = self.one("SELECT * FROM tankkarten WHERE id=?", (karte,)) if karte else None
+        if k and k["firma"]:
+            return dict(konto_id=None, anteil=0)
+        d = dict(konto_id=k["konto_id"] if k else konto)
+        if alt and alt["karte_id"] and alt["anteil"] == 0:
+            d["anteil"] = None                  # vorher hat die Firma bezahlt, jetzt nicht mehr
+        return d
 
     def buchung_loeschen(self, ids):
         """Buchungen samt Tankung, Service und angehängten Dateien löschen."""

@@ -227,6 +227,8 @@ def test_schritt_4_behaelt_fahrzeuge(tmp_path):
     for s in ("fin", "lack", "baujahr", "motor", "kauf_datum", "kauf_preis", "kauf_km", "verkauf_datum", "verkauf_preis", "im_vermoegen"):
         con.execute(f"ALTER TABLE fahrzeuge DROP COLUMN {s}")
     con.execute("DROP TABLE fahrzeug_werte")
+    con.execute("DROP TABLE karten_rabatte")
+    con.execute("DROP TABLE tankkarten")
     con.execute("PRAGMA user_version=3")
     con.commit()
     con.close()

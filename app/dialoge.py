@@ -35,6 +35,47 @@ def fahrzeugwahl(db, wert, gruppe=None, leer="Kein Fahrzeug / allgemein"):
     return auswahl(liste_aus(db, "fahrzeuge", wert) + g, f"g{gruppe}" if gruppe else wert, leer)
 
 
+def zahlwahl(db, karte=None, konto=None, neu=True):
+    """„Bezahlt mit“: Tankkarten und Konten. currentData: „t<id>“, „k<id>“, None oder „neu“ – mit zahlmittel() lesen."""
+    c = QComboBox()
+    zahlwahl_fuellen(c, db, f"t{karte}" if karte else f"k{konto}" if konto else None, neu)
+    return c
+
+
+def zahlwahl_fuellen(c, db, wert, neu=True):
+    i = int(wert[1:]) if wert else None
+    c.blockSignals(True)
+    c.clear()
+    c.addItem("Keine Angabe", None)
+    for j, n, s, f in liste_aus(db, "tankkarten", i if wert and wert[0] == "t" else None):
+        firma = db.wert("SELECT firma FROM tankkarten WHERE id=?", (j,))
+        c.addItem(icons.icon(s or "zapfsaeule", f or "#b45309", 16), n + (" (Firma zahlt)" if firma else ""), f"t{j}")
+    for j, n, s, f in liste_aus(db, "konten", i if wert and wert[0] == "k" else None):
+        c.addItem(icons.icon(s or "bank", f, 16), n, f"k{j}")
+    if neu:
+        c.addItem(icons.icon("plus", "#6b7280", 16), "Neue Tankkarte …", "neu")
+    c.setCurrentIndex(max(0, c.findData(wert)))
+    c.blockSignals(False)
+
+
+def zahlmittel(c):
+    """(karte_id, konto_id) aus zahlwahl()"""
+    d = c.currentData()
+    if not d or d == "neu":
+        return None, None
+    return (int(d[1:]), None) if d[0] == "t" else (None, int(d[1:]))
+
+
+def neue_tankkarte(parent, db, c):
+    """Wurde „Neue Tankkarte …“ gewählt: anlegen und auswählen. → True, wenn das so war"""
+    if c.currentData() != "neu":
+        return False
+    from .dialoge_fahrzeug import KarteDialog
+    d = KarteDialog(parent, db)
+    zahlwahl_fuellen(c, db, f"t{d.id_}" if d.exec() else None)
+    return True
+
+
 def zuordnung(combo):
     """dict(fahrzeug_id, gruppe_id) aus fahrzeugwahl()"""
     d = combo.currentData()
@@ -376,7 +417,11 @@ class TankDialog(Dlg):
         self.land.setEditable(True)
         self.land.addItems(["AT", "CZ", "DE", "IT", "SI", "HU", "SK", "CH"])
         self.land.setCurrentText((r["land"] or "") if r else "AT")
-        self.konto = auswahl(liste_aus(db, "konten", r["konto_id"] if r else None), r["konto_id"] if r else None, "Kein Konto")
+        letzte = r or db.one("SELECT t.karte_id, b.konto_id FROM tankungen t JOIN buchungen b ON b.id=t.buchung_id ORDER BY t.id DESC LIMIT 1")
+        self.zahlt = zahlwahl(db, letzte["karte_id"] if letzte else None, letzte["konto_id"] if letzte else None)
+        self.rabatt = GeldFeld(r["rabatt"] if r else None, "kein Rabatt")
+        self.rabatt.setToolTip("Rabatt auf die ganze Tankung, inklusive Steuer.\nDer Betrag darunter ist das, was wirklich bezahlt wird.")
+        self._rabatt_hand = bool(r)             # selbst eingetragene Rabatte werden nicht überschrieben
         self.notiz = notizfeld(r["notiz"] if r else "")
         self.info = label("", "bannerLocked", True)
         self.funde = QVBoxLayout()              # Vorschläge aus Fotos
@@ -384,12 +429,10 @@ class TankDialog(Dlg):
         self.dateien = DateienFeld(db, "buchung_id", r["buchung_id"] if r else None)
         self.dateien.neue_dateien.connect(self._lesen)
         self.form.addRow("Beleg und Tacho", self.dateien)
-        for t, w in (("Fahrzeug", self.fz), ("Datum", self.datum), ("km-Stand", self.km), ("Liter", self.liter), ("Preis pro Liter", self.preis),
-                     ("Betrag", self.betrag), ("Währung", self.w), ("Wechselkurs", self.kurs), ("In Euro", self.eur), ("", self.voll), ("", self.info),
+        for t, w in (("Fahrzeug", self.fz), ("Datum", self.datum), ("Bezahlt mit", self.zahlt), ("km-Stand", self.km), ("Liter", self.liter), ("Preis pro Liter", self.preis),
+                     ("Rabatt", self.rabatt), ("Betrag", self.betrag), ("Währung", self.w), ("Wechselkurs", self.kurs), ("In Euro", self.eur), ("", self.voll), ("", self.info),
                      ("Tankstelle", self._wo())):
             self.form.addRow(t, w)
-        if db.wert("SELECT COUNT(*) FROM konten"):
-            self.form.addRow("Konto", self.konto)
         self.form.addRow("Notiz", self.notiz)
         orte = db.all("SELECT betreiber, ort, land FROM tankungen WHERE ort IS NOT NULL OR betreiber IS NOT NULL "
                       "GROUP BY betreiber, ort ORDER BY MAX(id) DESC LIMIT 4") if not id_ else []
@@ -399,6 +442,10 @@ class TankDialog(Dlg):
         self.liter.textEdited.connect(lambda *_: self._rechnen("liter"))
         self.preis.textEdited.connect(lambda *_: self._rechnen("preis"))
         self.betrag.textEdited.connect(lambda *_: self._rechnen("betrag"))
+        self.rabatt.textEdited.connect(self._rabatt_geaendert)
+        self.zahlt.activated.connect(self._karte)
+        self.betreiber.textChanged.connect(self._rabatt_neu)
+        self.datum.geaendert.connect(self._rabatt_neu)
         self.w.currentIndexChanged.connect(self._waehrung)
         self.kurs.geaendert.connect(self._umrechnen)
         self.eur.textEdited.connect(self._zeigen)
@@ -474,12 +521,14 @@ class TankDialog(Dlg):
         self.liter.setText(zahl(f["liter"], 2))
         self.preis.setText(zahl(f["preis"], 3))
         self.betrag.setzen(round(f["betrag"] * 100))
-        self._auto = None
+        # Am Beleg steht der Preis an der Säule. Passt Liter × Preis, darf ein Rabatt der Tankkarte den Betrag noch senken
+        self._auto = "betrag" if abs(f["liter"] * f["preis"] - f["betrag"]) < 0.02 else None
         for w, k in ((self.betreiber, "betreiber"), (self.ort, "ort")):
             if f[k]:
                 w.setText(f[k])
         if f["land"]:
             self.land.setCurrentText(f["land"])
+        self._rabatt_neu()
         self._umrechnen()
         self._zeigen()
 
@@ -490,6 +539,7 @@ class TankDialog(Dlg):
         self.preis.setPlaceholderText("z. B. 1,639" if w == "EUR" else f"in {w}")
         for x in (self.kurs, self.eur):
             self.form.setRowVisible(x, w != "EUR")
+        self._rabatt_neu()
         if w != "EUR":
             self.kurs.setze_waehrung(w)
         QTimer.singleShot(0, self.adjustSize)
@@ -499,19 +549,52 @@ class TankDialog(Dlg):
         if self.w.currentData() != "EUR" and k and b:
             self.eur.setzen(round(b / k))
 
+    # ------------------------------------------------------------ Tankkarte und Rabatt
+    def _karte(self, *_):
+        neue_tankkarte(self, self.db, self.zahlt)
+        self._rabatt_neu()
+
+    def _rabatt_geaendert(self, *_):
+        self._rabatt_hand = True
+        self._rechnen("rabatt")
+
+    def _rab(self):
+        return max(0, self.rabatt.cent() or 0) if self.w.currentData() == "EUR" else 0
+
+    def _rabatt_neu(self, *_):
+        """Rabatt der gewählten Karte vorschlagen, solange er nicht selbst eingetragen wurde."""
+        karte, _k = zahlmittel(self.zahlt)
+        je = R.karten_rabatt(self.db, karte, self.betreiber.text(), self.datum.iso()) if karte and self.w.currentData() == "EUR" else 0
+        alt = self.rabatt.cent()
+        if not self._rabatt_hand:
+            li = self.liter.wert()
+            neu = round(li * je / 10) if je and li and li > 0 else None
+            if neu != alt:
+                self.rabatt.setzen(neu)
+                if self._auto == "betrag":
+                    self._rechnen("rabatt")
+                elif self._auto == "preis":
+                    self._rechnen("betrag")
+        self.form.setRowVisible(self.rabatt, self.w.currentData() == "EUR" and bool(karte or self.rabatt.text().strip()))
+        self._zeigen()
+
     def _rechnen(self, feld):
         """Aus zwei Werten den dritten ausrechnen; selbst Eingetipptes wird nie überschrieben, außer der Betrag folgt Liter × Preis."""
         if self._auto == feld:
             self._auto = None
-        li, p, b = self.liter.wert(), self.preis.wert(), self.betrag.cent()
+        if feld == "liter" and not self._rabatt_hand:
+            karte, _k = zahlmittel(self.zahlt)
+            je, x = R.karten_rabatt(self.db, karte, self.betreiber.text(), self.datum.iso()) if karte and self.w.currentData() == "EUR" else 0, self.liter.wert()
+            self.rabatt.setzen(round(x * je / 10) if je and x and x > 0 else None)
+        li, p, b, r = self.liter.wert(), self.preis.wert(), self.betrag.cent(), self._rab()
         if feld == "betrag" and li and b and (not p or self._auto == "preis"):
-            self.preis.setText(zahl(b / 100 / li, 3))
+            self.preis.setText(zahl((b + r) / 100 / li, 3))
             self._auto = "preis"
         elif feld != "betrag" and li and p and self._auto != "preis":
-            self.betrag.setzen(round(li * p * 100 + 1e-7))
+            self.betrag.setzen(round(li * p * 100 + 1e-7) - r)
             self._auto = "betrag"
-        elif feld == "liter" and self._auto == "preis" and li and b:
-            self.preis.setText(zahl(b / 100 / li, 3))
+        elif feld in ("liter", "rabatt") and self._auto == "preis" and li and b:
+            self.preis.setText(zahl((b + r) / 100 / li, 3))
         self._umrechnen()
         self._zeigen()
 
@@ -524,6 +607,13 @@ class TankDialog(Dlg):
         teile = []
         if self.w.currentData() != "EUR" and self.eur.cent() and self.liter.wert():
             teile.append(f"{zahl(self.eur.cent() / 100 / self.liter.wert(), 3)} € pro Liter")
+        if self._rab() and self.betrag.cent():
+            teile.append(f"An der Säule {euro(self.betrag.cent() + self._rab())}, abzüglich {euro(self._rab())} Rabatt")
+        karte, _k = zahlmittel(self.zahlt)
+        if karte and self.db.wert("SELECT firma FROM tankkarten WHERE id=?", (karte,)):
+            teile.append("Die Firma zahlt: zählt beim Fahrzeug, aber nicht zu deinen Ausgaben")
+        if km is None and self.liter.wert():
+            teile.append("Ohne km-Stand wird die Tankung mit „km fehlt“ markiert")
         if km is not None:
             bid = self.r["buchung_id"] if self.r else None
             p = R.km_problem(self.db, f, d, km, bid)
@@ -533,11 +623,9 @@ class TankDialog(Dlg):
                 v = self.db.one("SELECT MAX(km) km FROM tankungen WHERE fahrzeug_id=? AND km<? AND id IS NOT ?", (f, km, self.id_))
                 if v["km"]:
                     teile.append(f"{zahl(km - v['km'])} km gefahren")
-                    vv = self.db.wert("SELECT MAX(km) FROM tankungen WHERE fahrzeug_id=? AND km<? AND voll=1 AND id IS NOT ?", (f, km, self.id_))
-                    if self.voll.isChecked() and vv and self.liter.wert():
-                        dazu = self.db.wert("SELECT COALESCE(SUM(ml),0) FROM tankungen WHERE fahrzeug_id=? AND km>? AND km<? AND id IS NOT ?",
-                                            (f, vv, km, self.id_)) / 1000
-                        teile.append(f"<b>{zahl((self.liter.wert() + dazu) / (km - vv) * 100, 2)} l/100 km</b>")
+                    vb = R.verbrauch_bis(self.db, f, d, km, self.liter.wert(), self.id_) if self.voll.isChecked() else None
+                    if vb:
+                        teile.append(f"<b>{zahl(vb, 2)} l/100 km</b>")
         self.info.setText(" · ".join(teile))
         self.form.setRowVisible(self.info, bool(teile))
 
@@ -545,14 +633,18 @@ class TankDialog(Dlg):
         km, li, p, b, w = self.km.ganz(), self.liter.wert(), self.preis.wert(), self.betrag.cent(), self.w.currentData()
         if self.fz.currentData() is None:
             return "Bitte zuerst ein Fahrzeug anlegen."
-        if not km or km < 0:
-            return "Bitte den km-Stand eingeben."
+        if km is not None and km <= 0:
+            return "Bitte den km-Stand prüfen."
+        if km is None and not self.datum.iso():
+            return "Bitte den km-Stand oder das Datum eingeben."
         if not li or li <= 0 or not p or p <= 0 or not b or b <= 0:
             return "Bitte Liter und Preis (oder Betrag) eingeben."
-        if self.db.one("SELECT 1 FROM tankungen WHERE fahrzeug_id=? AND km=? AND id IS NOT ?", (self.fz.currentData(), km, self.id_)):
+        if km and self.db.one("SELECT 1 FROM tankungen WHERE fahrzeug_id=? AND km=? AND id IS NOT ?", (self.fz.currentData(), km, self.id_)):
             return "Bei diesem km-Stand gibt es schon eine Tankung."
-        if abs(li * p * 100 - b) > (5 if w == "EUR" else 100) and not fragen(
-                self, "Betrag prüfen", f"{zahl(li, 2)} l × {zahl(p, 3)} ergibt {geld(round(li * p * 100), w)}, eingetragen sind {geld(b, w)}.", "Trotzdem speichern"):
+        rab, (karte, konto) = self._rab(), zahlmittel(self.zahlt)
+        if abs(li * p * 100 - rab - b) > (5 if w == "EUR" else 100) and not fragen(
+                self, "Betrag prüfen", f"{zahl(li, 2)} l × {zahl(p, 3)}{f' abzüglich {geld(rab, w)} Rabatt' if rab else ''} ergibt {geld(round(li * p * 100) - rab, w)}, eingetragen sind {geld(b, w)}.",
+                "Trotzdem speichern"):
             return "Liter, Preis und Betrag passen nicht zusammen."
         fremd = {}
         preis, eur = round(p * 1000), b
@@ -564,7 +656,7 @@ class TankDialog(Dlg):
         bid = self.db.tankung_speichern(dict(
             fahrzeug_id=self.fz.currentData(), datum=self.datum.iso(), km=km, ml=round(li * 1000), preis=preis, betrag=eur,
             voll=self.voll.isChecked(), ort=text(self.ort), land=self.land.currentText().strip().upper() or None, betreiber=text(self.betreiber),
-            konto_id=self.konto.currentData(), notiz=text(self.notiz), **fremd), self.id_)
+            rabatt=rab or None, karte_id=karte, konto_id=konto, notiz=text(self.notiz), **fremd), self.id_)
         self.dateien.uebernehmen(bid)
         return None
 
@@ -826,7 +918,7 @@ class ImportDialog(Dlg):
 
 
 def datei_waehlen(main):
-    f, _ = QFileDialog.getOpenFileName(main, "Excel oder Kontoauszug wählen", "", "Excel und Kontoauszug (*.xlsx *.xlsm *.csv *.xml *.ofx *.pdf);;Alle Dateien (*)")
+    f, _ = QFileDialog.getOpenFileName(main, "Excel, Kontoauszug oder Tankkarten-Abrechnung wählen", "", "Excel, Kontoauszug und Tankkarte (*.xlsx *.xlsm *.csv *.xml *.ofx *.pdf);;Alle Dateien (*)")
     return f
 
 

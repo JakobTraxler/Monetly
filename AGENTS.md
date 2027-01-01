@@ -70,7 +70,7 @@ Vor dem ersten Schritt lesen: diese Datei, [docs/KONZEPT.md](docs/KONZEPT.md) (w
 | `app/tabelle.py`, `app/ansicht.py` | Eingabetabelle wie in Excel (`Tabelle`); Vorschau für PDF, Bilder, Text |
 | `app/umzug.py` | Datenordner wechseln |
 | `app/main_window.py` | Fenster, Menü, Aktionen, Start |
-| `app/backup.py`, `app/updater.py`, `app/kurse.py`, `app/sprit.py`, `app/excelimport.py`, `app/finanzimport.py`, `app/bankimport.py`, `app/export.py` | Sicherung, Updates, Kurse, Spritpreise, Import (Auto, Finanzen, Kontoauszug), Export |
+| `app/backup.py`, `app/updater.py`, `app/kurse.py`, `app/sprit.py`, `app/excelimport.py`, `app/finanzimport.py`, `app/bankimport.py`, `app/tankimport.py`, `app/export.py` | Sicherung, Updates, Kurse, Spritpreise, Import (Auto, Finanzen, Kontoauszug, Tankkarte), Export |
 | `app/theme.py`, `app/stil.py`, `app/icons.py` | Farben, Stylesheet, Symbole |
 | `app/bautest.py`, `build_mac.sh` | Prüfung des fertigen Programms, Bau der Mac-App |
 
