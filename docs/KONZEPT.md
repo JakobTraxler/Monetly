@@ -30,6 +30,8 @@ Bereich darin, weil Sprit, Versicherung und Reparaturen ohnehin zu den Ausgaben 
 - **Kontoauszug mit KI:** Zuerst Regeln und bisherige Buchungen, nur der Rest geht an die KI, ohne Beträge und Kontonummern. Namen zählen nur, wenn jedes Wort im
   Banktext steht. Beträge und Daten liest nie die KI. Von Hand Geändertes überschreibt sie nicht.
 - **Belege:** Regeln auf dem erkannten Text zuerst; sicher ist nur, was Liter × Preis = Betrag erfüllt. Die KI wird erst danach gefragt und genauso nachgerechnet.
+- **Tankkarten:** Abrechnungen werden ohne Vorlage je Anbieter gelesen. Eine Tankung zählt nur, wenn Liter × (Preis − Rabatt) den Betrag ergibt und Netto + Steuer das Brutto.
+  Schon Eingetragenes wird erkannt; weicht der Betrag ab, gilt auf Wunsch der der Abrechnung. Gemerkt wird nur, welches Fahrzeug und Konto dazugehört, keine Kartennummer.
 - **Reparaturen:** `reparaturen` mit `teile`; Geld steht nur in Buchungen mit `reparatur_id` (eine oder mehrere Zahlungen).
 
 ### Monatsplan
@@ -69,3 +71,4 @@ statt leer anzufangen.
 | 30.12.2026 | Mac-Version ohne Registrierung bei Apple | kostet jährlich; dafür braucht der erste Start eine Freigabe (docs/MAC.txt) |
 | 30.12.2026 | Texterkennung von Windows und macOS, KI freiwillig und nur lokal (Ollama in eigenem Ordner) | Belege sind privat; ohne Download geht es für normale Belege auch |
 | 30.12.2026 | Kontoauszug nur als CSV, Excel, CAMT oder OFX, nicht als PDF | aus PDFs lassen sich Beträge nicht zuverlässig zuordnen |
+| 01.01.2027 | Tankkarten-Abrechnungen als PDF, CSV oder Excel, für alle Anbieter gleich und ohne KI | Tankungen lassen sich nachrechnen, darum geht hier auch PDF zuverlässig |

@@ -472,17 +472,23 @@ class MainWindow(QMainWindow):
             self.go("buchungen")
 
     def datei_importieren(self, f):
-        """Erkennt selbst, was es ist: Kontoauszug, Auto-Kosten- oder Finanz-Excel; enthält eine Excel beides, kommt beides nacheinander."""
-        from . import bankimport, excelimport, finanzimport
+        """Erkennt selbst, was es ist: Tankkarten-Abrechnung, Kontoauszug, Auto-Kosten- oder Finanz-Excel; enthält eine Excel beides, kommt beides nacheinander."""
+        from . import bankimport, excelimport, finanzimport, tankimport
         a, g = dict.fromkeys(("tanken", "kosten", "service"), ()), dict.fromkeys(("gehalt", "grund", "posten"), ())
         try:
             if f.lower().endswith((".xlsx", ".xlsm")):
                 a, g = excelimport.lesen(f), finanzimport.lesen(f)
             if not any(list(a[k]) for k in ("tanken", "kosten", "service")) and not any(g[k] for k in ("gehalt", "grund", "posten")):
-                if self.dialog(DG.BankDialog(self, bankimport.lesen(f))):
+                if t := tankimport.lesen(f):
+                    if self.dialog(DF.TankkartenDialog(self, t)):
+                        self.go("fahrzeuge")
+                elif f.lower().endswith(".pdf"):
+                    QMessageBox.information(self, "Importieren", "In diesem PDF wurden keine Tankungen gefunden. Gibt es die Abrechnung auch als CSV oder Excel, klappt es damit vielleicht besser.\n\n"
+                                            "Kontoauszüge bitte immer als CSV herunterladen.")
+                elif self.dialog(DG.BankDialog(self, bankimport.lesen(f))):
                     self.go("buchungen")
                 return
-        except bankimport.BankFehler as e:
+        except (bankimport.BankFehler, tankimport.TankFehler) as e:
             QMessageBox.information(self, "Importieren", str(e))
             return
         except Exception as e:  # noqa: BLE001
