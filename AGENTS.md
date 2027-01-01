@@ -16,6 +16,7 @@ Vor dem ersten Schritt lesen: diese Datei, [docs/KONZEPT.md](docs/KONZEPT.md) (w
 ## 2. Zusammenarbeit
 1. Vor jeder Arbeit `git pull` und in `docs/AUFGABEN.md` sowie den offenen Issues und Pull Requests nachsehen, ob jemand schon dran ist, ebenso in `todo/`.
 2. Eigener Zweig pro Aufgabe: `jakob/…` oder `<name>/…`. Nie direkt auf `main`, nie `--force` auf `main`.
+   Wer etwas zu bauen beginnt, lädt den Zweig **sofort als Entwurf** (Draft Pull Request) hoch, noch vor der ersten Zeile Code. Nur so sieht die andere KI, dass schon jemand dran ist.
 3. Kleine Pull Requests mit einem Thema. Der andere schaut drüber, bevor zusammengeführt wird. Ausnahmen: reine Einträge in `todo/` und
    „Baue die nächste Version“ (Abschnitt 3).
 4. Nur ändern, was zur Aufgabe gehört. Fällt dir etwas anderes auf: in `docs/AUFGABEN.md` eintragen oder nachfragen.
