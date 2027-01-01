@@ -294,6 +294,10 @@ class MainWindow(QMainWindow):
             return self.auszug_aus_ordner(x)
         if k == "handy":
             return handy.HandyDialog(self).exec()
+        if k == "tanken":                       # Tankungen ohne km-Stand eines Fahrzeugs
+            self.go(("fahrzeuge", x))
+            self.seiten["fahrzeuge"].tanken_filtern("ohne_km")
+            return self.seiten["fahrzeuge"].reiter.setCurrentIndex(1)
         s = self.seiten[k]
         if k in ("fixkosten", "sparen", "einkommen") and x is not None:
             s.t.setCurrentIndex(x)

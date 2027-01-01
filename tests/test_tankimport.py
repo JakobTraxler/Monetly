@@ -99,15 +99,29 @@ def test_abgleich_und_kein_doppelter_import(db, auto, tanke):
     assert [x["was"] for x in v] == ["neu", "anders", "neu"] and "96,00" in v[1]["hinweis"] and "km-Stand fehlt" in v[2]["hinweis"]
     alle = [dict(x, an=True, voll=True) for x in v]
     with pytest.raises(T.TankFehler):
-        T.uebernehmen(db, alle)                               # km fehlt: gar nichts wird geschrieben
-    assert db.wert("SELECT COUNT(*) FROM tankungen") == 2
-    alle[2]["km"] = 121000
+        T.uebernehmen(db, [dict(alle[0], km=49500)] + alle[1:])       # km-Stand gibt es schon: gar nichts wird geschrieben
+    assert db.wert("SELECT COUNT(*) FROM tankungen") == 2 and db.wert("SELECT betrag FROM buchungen WHERE km=120500") == 9600
     k = db.save("konten", dict(name="Tankkarte"))
-    assert T.uebernehmen(db, alle, k) == dict(neu=2, angepasst=1)
+    assert T.uebernehmen(db, alle, None, k) == dict(neu=2, angepasst=1)
     r = db.one("SELECT t.*, b.betrag, b.notiz, b.konto_id FROM tankungen t JOIN buchungen b ON b.id=t.buchung_id WHERE t.km=120500")
-    assert (r["betrag"], r["preis"], r["voll"], r["notiz"], r["konto_id"]) == (9450, 1890, 0, "bleibt", k)
-    assert "1,20 € Rabatt" in db.wert("SELECT notiz FROM buchungen WHERE km=50100")
+    assert (r["betrag"], r["preis"], r["voll"], r["notiz"], r["konto_id"]) == (9450, 1920, 0, "bleibt", k) and r["rabatt"] == 150
+    r = db.one("SELECT * FROM tankungen WHERE km=50100")
+    assert (r["rabatt"], r["preis"]) == (120, 1800) and db.wert("SELECT COUNT(*) FROM tankungen WHERE km IS NULL") == 1
     assert {x["was"] for x in T.vorschlagen(db, d["tankungen"], fz)} == {"da"}
+    d["tankungen"][2]["km"] = 121000                          # auf einer späteren Abrechnung steht der km-Stand
+    v = T.vorschlagen(db, d["tankungen"], fz)
+    assert v[2]["was"] == "anders" and v[2]["hinweis"] == "Der km-Stand wird ergänzt"
+    assert T.uebernehmen(db, [dict(x, an=True, voll=True) for x in v], None, k) == dict(neu=0, angepasst=1)
+    assert db.wert("SELECT COUNT(*) FROM tankungen WHERE km=121000") == 1 and db.wert("SELECT betrag FROM buchungen WHERE km=121000") == 6030
+
+
+def test_firma_zahlt_beim_import(db, auto):
+    karte = db.save("tankkarten", dict(name="Firmenkarte", firma=1))
+    d = T.aus_text(NETTO)
+    v = T.vorschlagen(db, d["tankungen"], {g: auto for g in d["gruppen"]})
+    T.uebernehmen(db, [dict(x, an=x["km"] == 50100, voll=True) for x in v], karte)
+    b = db.one("SELECT * FROM buchungen")
+    assert (b["betrag"], b["anteil"], b["konto_id"]) == (7080, 0, None)
 
 
 def test_fenster(fenster, auto_id, monkeypatch):
@@ -124,9 +138,8 @@ def test_fenster(fenster, auto_id, monkeypatch):
         c.setCurrentIndex(c.findData(i))
         c.activated.emit(c.currentIndex())
     an = [d.t.item(i, d.AN).checkState() == Qt.Checked for i in range(3)]
-    assert an == [True, True, False]                          # ohne km-Stand nicht angehakt …
+    assert an == [True, True, True] and "wird markiert" in d.t.item(2, 8).text()
     d.t.item(2, d.KM).setText("121.000")
-    assert d.t.item(2, d.AN).checkState() == Qt.Checked       # … bis er eingetragen ist
     d.t.item(0, d.VOLL).setCheckState(Qt.Unchecked)
     d.t.item(0, d.WO).setText("Turmöl Musterstadt")
     d.fz[list(d.fz)[1]].activated.emit(0)                     # Neu füllen behält die Eingaben

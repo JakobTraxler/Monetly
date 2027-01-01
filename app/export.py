@@ -47,9 +47,9 @@ def excel(db, pfad):
     for f in db.all("SELECT * FROM fahrzeuge ORDER BY name"):
         for r in R.tankliste(db, f["id"]):
             tank.append([f["name"], tag(r["datum"]), r["km"], r["gefahren"], r["ml"] / 1000, r["preis"] / 1000, r["betrag"] / 100, r["verbrauch"],
-                         "ja" if r["voll"] else "nein", r["betreiber"], r["ort"], r["land"], r["notiz"]])
-    blatt("Tanken", ["Fahrzeug", "Datum", "km-Stand", "km gefahren", "Liter", "Preis/l", "Betrag", "l/100km", "Voll", "Betreiber", "Ort", "Land", "Notiz"], tank,
-          [None, d, "#,##0", "#,##0", "0.00", "0.000", e, "0.00", None, None, None, None, None])
+                         "ja" if r["voll"] else "nein", r["betreiber"], r["ort"], r["land"], r["notiz"], r["karte"] or r["konto"], r["rabatt"] / 100 if r["rabatt"] else None, r["mein"] / 100])
+    blatt("Tanken", ["Fahrzeug", "Datum", "km-Stand", "km gefahren", "Liter", "Preis/l", "Betrag", "l/100km", "Voll", "Betreiber", "Ort", "Land", "Notiz", "Bezahlt mit", "Rabatt", "Mein Anteil"], tank,
+          [None, d, "#,##0", "#,##0", "0.00", "0.000", e, "0.00", None, None, None, None, None, None, e, e])
     fz = [[f["name"], f["art"], f["kennzeichen"], f["fin"], f["lack"], f["baujahr"], f["motor"], tag(f["kauf_datum"]), (R.kaufpreis(db, f["id"])[0] or 0) / 100 or None, f["kauf_km"],
            (R.fahrzeug_wert(db, f["id"]) or (0,))[0] / 100 or None, tag(f["verkauf_datum"]), f["verkauf_preis"] / 100 if f["verkauf_preis"] is not None else None, f["notiz"]]
           for f in db.all("SELECT * FROM fahrzeuge ORDER BY name")]

@@ -24,6 +24,7 @@ from .widgets import (BLAU, DATEIFILTER, GRAU, GRUEN, ROT, Diagramm, Fortschritt
 REP = "Reparaturen/Service/Sonstiges"
 FILTER = [("alle", "Alle"), ("reparatur", "Reparaturen"), ("service", "Service"), ("sonstiges", "Sonstiges"), ("offen", "Geplant / in Arbeit"), ("ohne", "Ohne Datum")]
 DATEIEN = [("alle", "Alle"), ("rep", "Reparaturen & Service"), ("tanken", "Tankbelege"), ("papiere", "Fahrzeugpapiere"), ("andere", "Andere")]
+TANKFILTER = [("alle", "Alle"), ("ohne_km", "km fehlt"), ("firma", "Firma zahlt")]
 STUFE = {"faellig": (ROT, "überfällig"), "bald": ("#d97706", "bald fällig"), "ok": (GRUEN, "in Ordnung"), "": (GRAU, "")}
 
 
@@ -39,6 +40,7 @@ class Fahrzeuge(Seite):
                                 ("Andere Ausgabe (Zubehör, Gebühren …)", "ausgaben", lambda: main.neue_buchung("ausgabe", self._vorgabe())),
                                 ("Fixkosten (Versicherung, ÖAMTC …)", "wiederholen", lambda: main.dialog(DG.FixDialog(self, self.db, fahrzeug=self.fz))),
                                 ("Wechselkennzeichen / gemeinsame Kosten", "tauschen", lambda: main.dialog(DF.GruppeDialog(self, self.db))),
+                                ("Tankkarten und Rabatte", "zapfsaeule", lambda: main.dialog(DF.KartenDialog(self, self.db))),
                                 ("Geschätzter Verkaufspreis", "verlauf", self._wert),
                                 ("Fahrzeug", "auto", lambda: main.dialog(D.FahrzeugDialog(self, self.db)))])
         self.kopf.addWidget(self.b_neu)
@@ -145,13 +147,25 @@ class Fahrzeuge(Seite):
         v.addStretch()
         self.reiter.addTab(rollflaeche(w), "Übersicht")
         self.l_tank = Liste(c, "tanken", [("datum", "Datum", 105), ("wo", "Tankstelle", 200), ("km", "km-Stand", 95), ("gef", "Gefahren", 90), ("liter", "Liter", 80),
-                                          ("preis", "Preis/l", 85), ("betrag", "Betrag", 95), ("verbrauch", "l/100 km", 90), ("k100", "€/100 km", 90), ("land", "Land", 60),
-                                          ("notiz", "Notiz", 160)], self._tankmenue, versteckt=("notiz",))
+                                          ("preis", "Preis/l", 85), ("betrag", "Betrag", 95), ("verbrauch", "l/100 km", 90), ("k100", "€/100 km", 90), ("zahlt", "Bezahlt mit", 130),
+                                          ("rabatt", "Rabatt", 80), ("land", "Land", 60), ("notiz", "Notiz", 160)], self._tankmenue, versteckt=("rabatt", "notiz"))
         self.l_tank.geoeffnet.connect(lambda i: self.main.dialog(D.TankDialog(self, self.db, id_=i)))
         self.l_tank.sortiere("datum")
         w = QWidget()
         v = QVBoxLayout(w)
         v.setContentsMargins(0, 12, 0, 0)
+        self.f_tchips, self.tchips, self.tfilter = QWidget(), {}, "alle"
+        h = QHBoxLayout(self.f_tchips)
+        h.setContentsMargins(0, 0, 0, 0)
+        for k, t in TANKFILTER:
+            b = QPushButton(t)
+            b.setObjectName("filterChip")
+            b.setCheckable(True)
+            b.clicked.connect(lambda _=0, k=k: self.tanken_filtern(k))
+            self.tchips[k] = b
+            h.addWidget(b)
+        h.addStretch()
+        v.addWidget(self.f_tchips)
         v.addWidget(self.l_tank, 1)
         self.s_tank = label("", "sumLabel")
         self.s_tank.setAlignment(Qt.AlignRight)
@@ -323,7 +337,8 @@ class Fahrzeuge(Seite):
         k["betrieb"].setzen(f"{zahl(w['betrieb_km'], 2)} €" if w["betrieb_km"] else "–", sub="Sprit, Wartung, Reparaturen …", titel=f"Kosten pro {e}")
         k["gesamt"].setzen(euro(w["gesamt"]), ROT, ", ".join(["inklusive Kauf" if any(x["name"] == "Fahrzeug: Kauf" for x in w["kategorien"]) else "ohne Kaufpreis"]
                                                               + ([f"{euro(w['gemeinsam'])} Anteil an gemeinsamen"] if w["gemeinsam"] else [])))
-        k["sprit"].setzen(euro(w["sprit"]), sub=f"{w['tankungen']} × getankt, Ø {zahl(w['preis'], 3)} €/l" if w["preis"] else " ")
+        k["sprit"].setzen(euro(w["sprit"]), titel="Sprit, von dir bezahlt" if w["sprit_firma"] else "Sprit gesamt",
+                          sub=f"Von der Firma bezahlt: {euro(w['sprit_firma'])}" if w["sprit_firma"] else f"{w['tankungen']} × getankt, Ø {zahl(w['preis'], 3)} €/l" if w["preis"] else " ")
         k["letzter"].setzen(self._verbrauch(w["letzter"], e), sub=" ")
         k["s100"].setzen(f"{zahl(w['sprit100'] / 100 / teiler, 2)} €" if w["sprit100"] else "–", sub=" ", titel=f"Sprit pro {je}")
         k["reichweite"].setzen(f"{zahl(w['reichweite'])} {e}" if w["reichweite"] else "–", sub=f"bei {r['tank']} Liter Tank" if r["tank"] else "Tankvolumen eintragen")
@@ -357,13 +372,23 @@ class Fahrzeuge(Seite):
         self.felder.setText("<br>".join(fe))
         self.f_felder.setVisible(bool(fe))
         # Tanken
+        da = dict(alle=True, ohne_km=bool(w["ohne_km"]), firma=any(x["firma"] for x in t))
+        self.tfilter = self.tfilter if da[self.tfilter] else "alle"
+        self.f_tchips.setVisible(da["ohne_km"] or da["firma"])
+        for n, b in self.tchips.items():
+            b.setVisible(da[n])
+            b.setChecked(n == self.tfilter)
+        start = next((x["id"] for x in t if x["km"] is not None), None)
+        zeige = [x for x in t if self.tfilter == "alle" or (x["km"] is None if self.tfilter == "ohne_km" else x["firma"])]
         self.l_tank.fuellen([(x["id"], dict(
-            datum=(datum(x["datum"]), x["datum"] or ""), wo=" ".join(y for y in (x["betreiber"], x["ort"]) if y), km=(zahl(x["km"]), x["km"]),
-            gef=(zahl(x["gefahren"]) if x["gefahren"] is not None else "Start", x["gefahren"] or 0), liter=(zahl(x["ml"] / 1000, 2) + ("" if x["voll"] else " ◐"), x["ml"]),
+            datum=(datum(x["datum"]), x["datum"] or ""), wo=" ".join(y for y in (x["betreiber"], x["ort"]) if y), km=(zahl(x["km"]), x["km"]) if x["km"] is not None else ("km fehlt", 0, "#d97706"),
+            gef=(zahl(x["gefahren"]) if x["gefahren"] is not None else "Start" if x["id"] == start else "–", x["gefahren"] or 0), liter=(zahl(x["ml"] / 1000, 2) + ("" if x["voll"] else " ◐"), x["ml"]),
             preis=(zahl(x["preis"] / 1000, 3), x["preis"]), betrag=(euro(x["betrag"]), x["betrag"]),
             verbrauch=(zahl(x["verbrauch"] / teiler, 2) if x["verbrauch"] else "", x["verbrauch"] or 0),
-            k100=(zahl(x["kosten100"] / 100 / teiler, 2) if x["kosten100"] else "", x["kosten100"] or 0), land=x["land"], notiz=x["notiz"])) for x in t])
-        self.s_tank.setText(f"{len(t)} Tankungen · {zahl(w['liter'], 2)} l · {euro(w['sprit'])}" + ("  ·  ◐ = nicht voll" if any(not x["voll"] for x in t) else ""))
+            k100=(zahl(x["kosten100"] / 100 / teiler, 2) if x["kosten100"] else "", x["kosten100"] or 0), land=x["land"], notiz=x["notiz"],
+            zahlt=(x["karte"] or x["konto"] or "") + (" (Firma)" if x["firma"] else ""), rabatt=(euro(x["rabatt"]) if x["rabatt"] else "", x["rabatt"] or 0))) for x in zeige])
+        self.s_tank.setText(f"{len(t)} Tankungen · {zahl(w['liter'], 2)} l · {euro(w['sprit'])}" + (f" · von der Firma bezahlt {euro(w['sprit_firma'])}" if w["sprit_firma"] else "")
+                            + (f" · durch Rabatte gespart {euro(w['rabatt'])}" if w["rabatt"] else "") + ("  ·  ◐ = nicht voll" if any(not x["voll"] for x in t) else ""))
         self._rep_liste()
         self._dateien()
 
@@ -398,6 +423,10 @@ class Fahrzeuge(Seite):
         AnsichtDialog(self, [(x.toolTip().replace("\n", "  ·  "), x.data(Qt.UserRole)[1]) for x in alle], alle.index(it)).exec()
 
     # ------------------------------------------------------------ Aktionen
+    def tanken_filtern(self, k):
+        self.tfilter = k
+        self.refresh()
+
     def _tankmenue(self, m, ids):
         b = [self.db.wert("SELECT buchung_id FROM tankungen WHERE id=?", (i,)) for i in ids]
         if len(ids) == 1:

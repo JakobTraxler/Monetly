@@ -1,5 +1,13 @@
 """Versionsverlauf: neueste oben. (Version, Datum, Titel, [Punkte]) – wird im Programm und im GitHub-Release gezeigt."""
 VERSIONEN = [
+    ("0.4.0", "01.01.2027", "Tankkarten", [
+        "Abrechnungen von Tankkarten importieren: PDF, CSV oder Excel über „Importieren …“, egal von welchem Anbieter. Schon Eingetragenes wird nicht doppelt gebucht",
+        "Tankkarten anlegen unter Fahrzeuge → Neu. Beim Tanken wählst du „Bezahlt mit“, die zuletzt benutzte Karte ist vorgeschlagen",
+        "Firmentankkarte: Zahlt die Firma, zählen Liter, km und Verbrauch beim Fahrzeug, aber nichts zu deinen Ausgaben",
+        "Rabatte in Cent pro Liter, auf Wunsch nur für eine Marke. Du siehst, was du dadurch gespart hast",
+        "Tanken geht auch ohne km-Stand. Solche Tankungen sind mit „km fehlt“ markiert, und die Liter zählen beim Verbrauch trotzdem mit",
+        "Behoben: Wählte man als Datenordner versehentlich den von Quittly, hat Monetly ihn geöffnet. Jetzt wird er abgelehnt",
+    ]),
     ("0.3.0", "31.12.2026", "Monatsplan und eigene Seitenleiste", [
         "Neu: Monatsplan. Auf einen Blick, was hereinkommt, wohin es geht und was übrig bleibt, mit „Was wäre, wenn?“ zum Ausprobieren",
         "Gehaltsliste zum Eintragen wie in Excel, auch ganze Blöcke lassen sich einfügen. Abgaben rechnet Monetly selbst",

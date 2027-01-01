@@ -32,6 +32,11 @@ Bereich darin, weil Sprit, Versicherung und Reparaturen ohnehin zu den Ausgaben 
 - **Belege:** Regeln auf dem erkannten Text zuerst; sicher ist nur, was Liter × Preis = Betrag erfüllt. Die KI wird erst danach gefragt und genauso nachgerechnet.
 - **Tankkarten:** Abrechnungen werden ohne Vorlage je Anbieter gelesen. Eine Tankung zählt nur, wenn Liter × (Preis − Rabatt) den Betrag ergibt und Netto + Steuer das Brutto.
   Schon Eingetragenes wird erkannt; weicht der Betrag ab, gilt auf Wunsch der der Abrechnung. Gemerkt wird nur, welches Fahrzeug und Konto dazugehört, keine Kartennummer.
+- **Womit getankt wurde:** `tankungen.karte_id` oder das Konto der Buchung. Zahlt die Firma, ist `anteil` 0 und das Konto leer, der volle Preis bleibt in `betrag`. Gerechnet wird beim
+  Fahrzeug mit dem eigenen Anteil, daneben steht, was die Firma bezahlt hat. Ändert man die Karte später, bleiben alte Tankungen, wie sie waren.
+- **Rabatte:** `betrag` = bezahlt, `preis` = an der Säule, `rabatt` = Unterschied in Cent inklusive Steuer. Der Rabatt ist nur Information und nie eine eigene Buchung.
+- **Tanken ohne km-Stand:** Eingereiht wird nach dem Datum, Liter und Kosten zählen bis zur nächsten Volltankung mit. Ist die Reihenfolge nicht eindeutig (selber Tag wie eine Volltankung,
+  Datum fehlt), wird dort nicht getrennt, sondern über beide Abschnitte gemeinsam gerechnet.
 - **Reparaturen:** `reparaturen` mit `teile`; Geld steht nur in Buchungen mit `reparatur_id` (eine oder mehrere Zahlungen).
 
 ### Monatsplan
@@ -73,3 +78,4 @@ statt leer anzufangen.
 | 30.12.2026 | Texterkennung von Windows und macOS, KI freiwillig und nur lokal (Ollama in eigenem Ordner) | Belege sind privat; ohne Download geht es für normale Belege auch |
 | 30.12.2026 | Kontoauszug nur als CSV, Excel, CAMT oder OFX, nicht als PDF | aus PDFs lassen sich Beträge nicht zuverlässig zuordnen |
 | 01.01.2027 | Tankkarten-Abrechnungen als PDF, CSV oder Excel, für alle Anbieter gleich und ohne KI | Tankungen lassen sich nachrechnen, darum geht hier auch PDF zuverlässig |
+| 01.01.2027 | Von der Firma bezahlte Tankungen zählen beim Fahrzeug, aber mit 0 € in den eigenen Finanzen | Verbrauch stimmt, Ausgaben auch |

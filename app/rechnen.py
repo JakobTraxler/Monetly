@@ -382,22 +382,72 @@ def personen_stand(db):
 # ---------------------------------------------------------------- Fahrzeuge
 def tankliste(db, fz):
     """Tankungen nach km sortiert, mit gefahrenen km und Verbrauch.
-    Verbrauch nur von Volltankung zu Volltankung; Teilbetankungen dazwischen zählen mit. Die erste ist der Startpunkt."""
-    rows = [dict(r) for r in db.all("""SELECT t.*, b.datum, b.betrag, b.notiz, b.konto_id FROM tankungen t
-        JOIN buchungen b ON b.id=t.buchung_id WHERE t.fahrzeug_id=? ORDER BY t.km, b.datum, t.id""", (fz,))]
+    Verbrauch nur von Volltankung zu Volltankung; Teilbetankungen dazwischen zählen mit. Die erste ist der Startpunkt.
+    Fehlt der km-Stand, zählen Liter und Kosten nach dem Datum mit. mein = eigene Kosten, firma = von der Firma bezahlt,
+    grenze = Volltankung, an der ein Abschnitt beginnen oder enden darf."""
+    alle = [dict(r) for r in db.all("""SELECT t.*, b.datum, b.betrag, b.anteil, b.notiz, b.konto_id, k.name karte, o.name konto FROM tankungen t JOIN buchungen b ON b.id=t.buchung_id
+        LEFT JOIN tankkarten k ON k.id=t.karte_id LEFT JOIN konten o ON o.id=b.konto_id WHERE t.fahrzeug_id=? ORDER BY t.km, b.datum, t.id""", (fz,))]
+    for r in alle:
+        r["mein"] = r["betrag"] if r["anteil"] is None else r["anteil"]
+        r["firma"] = bool(r["karte_id"]) and r["anteil"] == 0
+        r["grenze"] = bool(r["voll"]) and r["km"] is not None
+    rows = _ohne_km_einordnen([r for r in alle if r["km"] is not None], [r for r in alle if r["km"] is None])
     voll_km, ml, cent, davor = None, 0, 0, None
     for r in rows:
-        r["gefahren"] = r["km"] - davor if davor is not None else None
+        r["gefahren"] = r["km"] - davor if davor is not None and r["km"] is not None else None
         r["verbrauch"] = r["kosten100"] = None
-        davor = r["km"]
-        ml, cent = ml + r["ml"], cent + r["betrag"]
-        if r["voll"]:
+        davor = davor if r["km"] is None else r["km"]
+        ml, cent = ml + r["ml"], cent + r["mein"]
+        if r["grenze"]:
             if voll_km is not None and r["km"] > voll_km:
                 strecke = r["km"] - voll_km
                 r["verbrauch"] = ml / 1000 / strecke * 100
                 r["kosten100"] = cent / strecke * 100
             voll_km, ml, cent = r["km"], 0, 0
     return rows
+
+
+def _ohne_km_einordnen(mit, ohne):
+    """Tankungen ohne km-Stand nach Datum zwischen die anderen reihen. Ist nicht klar, ob sie vor oder nach einer Volltankung waren (selber Tag, Datum fehlt),
+    endet dort kein Abschnitt: Der Verbrauch wird dann über beide gemeinsam gerechnet und nicht falsch aufgeteilt."""
+    plaetze = []
+    for r in ohne:
+        if not r["datum"]:
+            plaetze.append((len(mit), r))
+            for x in mit:
+                x["grenze"] = False
+            continue
+        lo = max((i for i, x in enumerate(mit) if x["datum"] and x["datum"] < r["datum"]), default=-1)
+        hi = min((i for i, x in enumerate(mit) if x["datum"] and x["datum"] > r["datum"]), default=len(mit))
+        for x in mit[min(lo + 1, hi):max(lo + 1, hi)]:
+            x["grenze"] = False
+        plaetze.append((lo + 1, r))
+    out = list(mit)
+    for i, r in sorted(plaetze, key=lambda p: (p[0], p[1]["datum"] or "9", p[1]["id"]), reverse=True):
+        out.insert(i, r)
+    return out
+
+
+def verbrauch_bis(db, fz, d, km, liter, ausser=None):
+    """Verbrauch seit der letzten Volltankung, wenn bei km vollgetankt wird. None, wenn er sich nicht sicher rechnen lässt."""
+    v = db.one("SELECT t.km, b.datum FROM tankungen t JOIN buchungen b ON b.id=t.buchung_id WHERE t.fahrzeug_id=? AND t.km<? AND t.voll=1 AND t.id IS NOT ? ORDER BY t.km DESC LIMIT 1", (fz, km, ausser))
+    if not v or not liter:
+        return None
+    ml = db.wert("SELECT COALESCE(SUM(ml),0) FROM tankungen WHERE fahrzeug_id=? AND km>? AND km<? AND id IS NOT ?", (fz, v["km"], km, ausser))
+    for o in db.all("SELECT t.ml, b.datum FROM tankungen t JOIN buchungen b ON b.id=t.buchung_id WHERE t.fahrzeug_id=? AND t.km IS NULL AND t.id IS NOT ?", (fz, ausser)):
+        if not o["datum"] or not d or not v["datum"] or o["datum"] in (d, v["datum"]):
+            return None
+        if v["datum"] < o["datum"] < d:
+            ml += o["ml"]
+    return (liter + ml / 1000) / (km - v["km"]) * 100
+
+
+def karten_rabatt(db, karte, marke=None, d=None):
+    """Rabatt einer Tankkarte in Zehntel-Cent pro Liter. Einer für die Marke geht vor, sonst gilt der neueste."""
+    m = (marke or "").strip().lower()
+    passt = [r for r in db.all("SELECT * FROM karten_rabatte WHERE karte_id=?", (karte,))
+             if (not r["ab"] or not d or r["ab"] <= d) and (not r["marke"] or r["marke"].strip().lower() in m)]
+    return max(passt, key=lambda r: (bool(r["marke"]), r["ab"] or "", r["id"]))["je_liter"] if passt else 0
 
 
 def aktueller_km(db, fz):
@@ -409,7 +459,7 @@ def _staende(db, fz):
     """[(datum, km)] aus Tankungen, aufsteigend."""
     out = []
     for r in db.all("SELECT b.datum, MAX(t.km) km FROM tankungen t JOIN buchungen b ON b.id=t.buchung_id WHERE t.fahrzeug_id=? AND b.datum IS NOT NULL "
-                    "GROUP BY b.datum ORDER BY b.datum", (fz,)):
+                    "AND t.km IS NOT NULL GROUP BY b.datum ORDER BY b.datum", (fz,)):
         if not out or r["km"] >= out[-1][1]:
             out.append((r["datum"], r["km"]))
     return out
@@ -467,19 +517,21 @@ def gemeinsame(db, fz):
 
 def fahrzeug_werte(db, fz):
     t = tankliste(db, fz)
-    w = dict(km=aktueller_km(db, fz), tankungen=len(t), liter=sum(r["ml"] for r in t) / 1000, sprit=sum(r["betrag"] for r in t),
+    w = dict(km=aktueller_km(db, fz), tankungen=len(t), liter=sum(r["ml"] for r in t) / 1000, sprit=sum(r["mein"] for r in t),
+             sprit_firma=sum(r["betrag"] for r in t if r["firma"]), rabatt=sum(r["rabatt"] or 0 for r in t if not r["firma"]), ohne_km=sum(r["km"] is None for r in t),
              gefahren=None, verbrauch=None, letzter=None, bester=None, sprit100=None, reichweite=None, start_km=None,
              start_datum=None, betrieb_km=None)
-    w["preis"] = w["sprit"] / 100 / w["liter"] if w["liter"] else None
-    if t:
-        w["start_km"], w["start_datum"] = t[0]["km"], min((r["datum"] for r in t if r["datum"]), default=None)
-        w["gefahren"] = t[-1]["km"] - t[0]["km"]
-    voll = [i for i, r in enumerate(t) if r["voll"]]
+    w["preis"] = sum(r["betrag"] for r in t) / 100 / w["liter"] if w["liter"] else None
+    mk = [i for i, r in enumerate(t) if r["km"] is not None]
+    if mk:
+        w["start_km"], w["start_datum"] = t[mk[0]]["km"], min((t[i]["datum"] for i in mk if t[i]["datum"]), default=None)
+        w["gefahren"] = t[mk[-1]]["km"] - t[mk[0]]["km"]
+    voll = [i for i, r in enumerate(t) if r["grenze"]]
     if len(voll) > 1 and t[voll[-1]]["km"] > t[voll[0]]["km"]:
         a, z = voll[0], voll[-1]
         strecke = t[z]["km"] - t[a]["km"]
         w["verbrauch"] = sum(r["ml"] for r in t[a + 1:z + 1]) / 1000 / strecke * 100
-        w["sprit100"] = sum(r["betrag"] for r in t[a + 1:z + 1]) / strecke * 100
+        w["sprit100"] = sum(r["mein"] for r in t[a + 1:z + 1]) / strecke * 100
         werte = [r["verbrauch"] for r in t if r["verbrauch"]]
         w["letzter"], w["bester"] = werte[-1], min(werte)
         tank = db.wert("SELECT tank FROM fahrzeuge WHERE id=?", (fz,))
@@ -521,7 +573,7 @@ def fahrzeug_werte(db, fz):
             laufend += m
     w.update(laufend=laufend, davor=davor, unklar=unklar)
     if w["gefahren"]:
-        w["betrieb_km"] = (sum(r["betrag"] for r in t[1:]) + laufend) / 100 / w["gefahren"]
+        w["betrieb_km"] = (sum(r["mein"] for r in t[mk[0] + 1:]) + laufend) / 100 / w["gefahren"]
     return w
 
 
@@ -577,7 +629,7 @@ def km_problem(db, fz, d, km, ausser_buchung=None):
         return None
     luft = 999 if km % 1000 == 0 else 0
     sql = """SELECT t.km, b.datum FROM tankungen t JOIN buchungen b ON b.id=t.buchung_id
-             WHERE t.fahrzeug_id=? AND b.id IS NOT ? AND b.datum{}? ORDER BY t.km {} LIMIT 1"""
+             WHERE t.fahrzeug_id=? AND t.km IS NOT NULL AND b.id IS NOT ? AND b.datum{}? ORDER BY t.km {} LIMIT 1"""
     vor = db.one(sql.format("<", "DESC"), (fz, ausser_buchung, d))
     nach = db.one(sql.format(">", "ASC"), (fz, ausser_buchung, d))
     if vor and km + luft < vor["km"]:
@@ -688,6 +740,8 @@ def hinweise(db, heute=None, termine=True):
         if p and s not in gemeldet:
             gemeldet.add(s)
             out.append(("#d97706", f"{b['fz']}: km-Stand bei „{b['text']}“ prüfen. {p}", ("buchung", b["id"])))
+    for f in db.all("SELECT f.id, f.name, COUNT(*) n FROM tankungen t JOIN fahrzeuge f ON f.id=t.fahrzeug_id WHERE t.km IS NULL AND f.archiv=0 GROUP BY f.id ORDER BY f.name"):
+        out.append(("#d97706", f"{f['name']}: {f['n']} Tankung{'en' if f['n'] > 1 else ''} ohne km-Stand", ("tanken", f["id"])))
     for z in db.all("SELECT * FROM sparziele WHERE archiv=0 AND ziel IS NOT NULL"):
         if sparstand(db, z["id"]) >= z["ziel"] and any(fix_aktiv(f) for f in db.all("SELECT * FROM fixkosten WHERE sparziel_id=?", (z["id"],))):
             out.append(("#16a34a", f"Sparziel „{z['name']}“ ist erreicht – Sparrate umleiten?", ("sparen", 0)))

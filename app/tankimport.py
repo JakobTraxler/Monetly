@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 
 from . import rechnen as R
-from .core import datum, euro, zahl, zahl_lesen
+from .core import euro, zahl, zahl_lesen
 from .bankimport import _csv, _iso, _sauber, _text
 from .excelimport import _datum, _norm
 
@@ -366,14 +366,15 @@ def vorschlagen(db, tankungen, fahrzeuge):
         if not t["fahrzeug_id"]:
             t["was"], t["hinweis"] = "ohne", "Kein Fahrzeug gewählt"
             continue
-        alt = next((a for a in db.all("""SELECT t.id, t.km, t.ml, b.betrag, b.fremd FROM tankungen t JOIN buchungen b ON b.id=t.buchung_id WHERE t.fahrzeug_id=:f AND b.datum IS NOT NULL AND
+        alt = next((a for a in db.all("""SELECT t.id, t.km, t.ml, t.rabatt, b.betrag, b.fremd FROM tankungen t JOIN buchungen b ON b.id=t.buchung_id WHERE t.fahrzeug_id=:f AND b.datum IS NOT NULL AND
                 ((t.km=:km AND ABS(julianday(b.datum)-julianday(:d))<=7) OR (ABS(t.ml-:ml)<=60 AND ABS(julianday(b.datum)-julianday(:d))<=1)) ORDER BY ABS(t.ml-:ml)""",
                                       dict(f=t["fahrzeug_id"], km=t["km"], d=t["datum"], ml=t["ml"])) if a["id"] not in belegt), None)
         if alt:
             belegt.add(alt["id"])
             gleich = abs(alt["betrag"] - t["betrag"]) <= 1 or alt["fremd"]
-            t.update(was="da" if gleich else "anders", tank_id=alt["id"], km=alt["km"])
-            t["hinweis"] = "Schon eingetragen" if gleich else f"Eingetragen mit {euro(alt['betrag'])}, wird angepasst"
+            km_neu = bool(alt["km"] is None and t["km"]) and not db.one("SELECT 1 FROM tankungen WHERE fahrzeug_id=? AND km=?", (t["fahrzeug_id"], t["km"]))
+            t.update(was="da" if gleich and not km_neu else "anders", tank_id=alt["id"], km=t["km"] if km_neu else alt["km"], km_neu=km_neu, betrag_neu=not gleich)
+            t["hinweis"] = ". ".join(([] if gleich else [f"Eingetragen mit {euro(alt['betrag'])}, wird angepasst"]) + (["Der km-Stand wird ergänzt"] if km_neu else [])) or "Schon eingetragen"
             continue
         t["hinweis"] = hinweis(db, t)
     return out
@@ -382,7 +383,7 @@ def vorschlagen(db, tankungen, fahrzeuge):
 def hinweis(db, t):
     teile = []
     if not t["km"]:
-        teile.append("km-Stand fehlt, bitte eintragen")
+        teile.append("km-Stand fehlt, wird markiert")
     elif p := R.km_problem(db, t["fahrzeug_id"], t["datum"], t["km"]):
         teile.append(f"Passt der km-Stand? {p}")
     if t["netto"]:
@@ -398,16 +399,14 @@ def rabatt_text(t):
     return f"{euro(t['rabatt'])} Rabatt, an der Säule {zahl((t['betrag'] + t['rabatt']) * 10 / t['ml'], 3)} €/l"
 
 
-def uebernehmen(db, liste, konto=None):
-    """liste: Tankungen aus vorschlagen() mit an=True/False und voll. Ganz oder gar nicht. → dict(neu, angepasst)"""
+def uebernehmen(db, liste, karte=None, konto=None):
+    """liste: Tankungen aus vorschlagen() mit an=True/False und voll, karte oder konto: womit bezahlt wurde. Ganz oder gar nicht. → dict(neu, angepasst)"""
     n = dict(neu=0, angepasst=0)
     liste = [t for t in liste if t["an"] and t["was"] in ("neu", "anders")]
     gesehen = set()
     for t in liste:
-        if t["was"] == "neu":
+        if t["was"] == "neu" and t["km"]:
             wo = (t["fahrzeug_id"], t["km"])
-            if not t["km"]:
-                raise TankFehler(f"Bei der Tankung vom {datum(t['datum'])} fehlt der km-Stand.")
             if wo in gesehen or db.one("SELECT 1 FROM tankungen WHERE fahrzeug_id=? AND km=?", wo):
                 raise TankFehler(f"Beim km-Stand {zahl(t['km'])} gibt es für dieses Fahrzeug schon eine Tankung.")
             gesehen.add(wo)
@@ -415,18 +414,27 @@ def uebernehmen(db, liste, konto=None):
         sprit = db.kategorie("Sprit")
         for t in liste:
             if t["was"] == "anders":
-                a = db.one("SELECT b.* FROM buchungen b JOIN tankungen t ON t.buchung_id=b.id WHERE t.id=?", (t["tank_id"],))
-                w = dict(betrag=t["betrag"], konto_id=a["konto_id"] or konto)
-                if a["anteil"] is not None:
-                    w["anteil"] = max(0, min(t["betrag"], a["anteil"] + t["betrag"] - a["betrag"]))
+                a = db.one("SELECT b.*, t.karte_id FROM buchungen b JOIN tankungen t ON t.buchung_id=b.id WHERE t.id=?", (t["tank_id"],))
+                w = {}
+                if t["betrag_neu"]:             # es gelten Betrag und Rabatt der Abrechnung
+                    w["betrag"] = t["betrag"]
+                    if a["anteil"]:
+                        w["anteil"] = max(0, min(t["betrag"], a["anteil"] + t["betrag"] - a["betrag"]))
+                    db.con.execute("UPDATE tankungen SET rabatt=?, preis=CAST(ROUND(?*10000.0/ml) AS INTEGER) WHERE id=?", (t["rabatt"] or None, t["betrag"] + t["rabatt"], t["tank_id"]))
+                if t["km_neu"]:
+                    w["km"] = t["km"]
+                    db.con.execute("UPDATE tankungen SET km=? WHERE id=?", (t["km"], t["tank_id"]))
+                if not a["karte_id"] and not a["konto_id"] and (karte or konto):       # noch keine Angabe, womit bezahlt wurde
+                    w.update(db.zahlung(karte, konto))
+                    db.con.execute("UPDATE tankungen SET karte_id=? WHERE id=?", (karte, t["tank_id"]))
                 db._save("buchungen", w, a["id"])
-                db.con.execute("UPDATE tankungen SET preis=CAST(ROUND(?*10000.0/ml) AS INTEGER) WHERE id=?", (t["betrag"], t["tank_id"]))
                 n["angepasst"] += 1
                 continue
             name = db.wert("SELECT name FROM fahrzeuge WHERE id=?", (t["fahrzeug_id"],))
             wo = t["betreiber"] or t["ort"]
             b = db._save("buchungen", dict(art="ausgabe", datum=t["datum"], betrag=t["betrag"], text=f"Tanken {name}" + (f" – {wo}" if wo else ""), fahrzeug_id=t["fahrzeug_id"], km=t["km"],
-                                           konto_id=konto, kategorie_id=sprit, notiz=rabatt_text(t) if t["rabatt"] > 0 else None))
-            db._save("tankungen", dict(buchung_id=b, fahrzeug_id=t["fahrzeug_id"], km=t["km"], ml=t["ml"], preis=round(t["betrag"] * 10000 / t["ml"]), voll=int(t["voll"]), ort=t["ort"], betreiber=t["betreiber"]))
+                                           kategorie_id=sprit, **db.zahlung(karte, konto)))
+            db._save("tankungen", dict(buchung_id=b, fahrzeug_id=t["fahrzeug_id"], km=t["km"], ml=t["ml"], preis=round((t["betrag"] + t["rabatt"]) * 10000 / t["ml"]), voll=int(t["voll"]), ort=t["ort"],
+                                       betreiber=t["betreiber"], rabatt=t["rabatt"] or None, karte_id=karte))
             n["neu"] += 1
     return n

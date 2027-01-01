@@ -272,7 +272,8 @@ def vorschlagen(db, konto, umsaetze):
     frei = {id(u): u for u in offen}
     # 1. Schon eingetragen? Gleicher Betrag (bei Fremdwährung bis 3 % daneben), Datum nahe, jede Buchung nur einmal
     paare = []
-    for b in db.all("SELECT * FROM buchungen WHERE datum IS NOT NULL AND (konto_id IS NULL OR konto_id=:k OR ziel_konto_id=:k) AND datum BETWEEN date(:a,'-8 days') AND date(:z,'+4 days')",
+    for b in db.all("SELECT * FROM buchungen WHERE datum IS NOT NULL AND (konto_id IS NULL OR konto_id=:k OR ziel_konto_id=:k) AND datum BETWEEN date(:a,'-8 days') AND date(:z,'+4 days') "
+                    "AND NOT (konto_id IS NULL AND id IN (SELECT buchung_id FROM tankungen WHERE karte_id IS NOT NULL))",     # mit Tankkarte oder von der Firma bezahlt: nie am Bankkonto
                     dict(k=konto, a=offen[0]["datum"], z=offen[-1]["datum"])):
         if b["bank_id"] and any(x.startswith(kz) for x in b["bank_id"].split(" ")):
             continue
@@ -492,5 +493,5 @@ def _verbinden(db, konto, u, kenn):
         w.update(betrag=neu, fremd_kurs=round(b["fremd"] / neu, 5))
         if b["anteil"] is not None:
             w["anteil"] = max(0, b["anteil"] + neu - b["betrag"])
-        db.con.execute("UPDATE tankungen SET preis=CAST(ROUND(?*10000.0/ml) AS INTEGER) WHERE buchung_id=?", (neu, b["id"]))
+        db.con.execute("UPDATE tankungen SET preis=CAST(ROUND((?+COALESCE(rabatt,0))*10000.0/ml) AS INTEGER) WHERE buchung_id=?", (neu, b["id"]))
     db._save("buchungen", w, b["id"])
